@@ -1,8 +1,9 @@
-// How many PostEx / Leopards airway bills go on one A4 sheet of the
-// download (user, 2026-12-02). Before this the packers set "4 pages per
-// sheet" in the printer each time. The backend does the layout
-// (integrations/pdf_layout.py). It is remembered in this browser, so the
-// printing computer keeps its choice. 1 = the courier's own layout.
+// How many PostEx / Leopards airway bills (one per order) go on one A4
+// sheet of the download (user, 2026-12-02) - 2 or 4, like BarqRaftar's
+// labels. Before this the packers set "4 pages per sheet" in the printer
+// each time. The backend cuts each bill out of the courier's PDF and lays
+// them out (integrations/pdf_layout.py). It is remembered in this browser,
+// so the printing computer keeps its choice. 1 = the courier's own layout.
 
 const KEY = "oms.airwayBillsPerPage";
 const EVENT = "oms:airway-bills-per-page";

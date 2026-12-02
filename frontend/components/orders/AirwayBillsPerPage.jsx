@@ -8,11 +8,13 @@ import {
   setAirwayBillsPerPage,
 } from "../../lib/airwayBillLayout";
 
-const LABELS = { 1: "1 per page", 2: "2 per page", 4: "4 per page" };
+// 1 = the courier's own PDF (PostEx puts 3 bills on a page, Leopards 1).
+const LABELS = { 1: "Courier's layout", 2: "2 per page", 4: "4 per page" };
 
-// "Airway bills: 1 / 2 / 4 per page" - PostEx and Leopards airway bill
-// downloads only (lib/airwayBillLayout.js). The choice is kept in this
-// browser and every Print Airway Bill uses it.
+// "Airway bills: Courier's layout / 2 / 4 per page" - PostEx and Leopards
+// airway bill downloads only (lib/airwayBillLayout.js): exactly that many
+// bills (orders) on each A4 sheet, like BarqRaftar's labels. The choice is
+// kept in this browser and every Print Airway Bill uses it.
 export default function AirwayBillsPerPage({ className = "" }) {
   // 1 on the server render; the saved choice is read after mount.
   const [value, setValue] = useState(1);
@@ -25,7 +27,7 @@ export default function AirwayBillsPerPage({ className = "" }) {
   return (
     <label
       className={`inline-flex items-center gap-2 text-xs text-slate-500 ${className}`}
-      title="PostEx and Leopards airway bills: how many on each A4 sheet. Print at Actual size."
+      title="PostEx and Leopards airway bills: how many orders' bills on each A4 sheet. Print at Actual size."
     >
       Airway bills
       <select
