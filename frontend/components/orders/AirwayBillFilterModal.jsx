@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Modal from "../shared/Modal";
 import Button, { Spinner } from "../shared/Button";
 import Checkbox from "../shared/Checkbox";
+import AirwayBillsPerPage from "./AirwayBillsPerPage";
 import ordersService from "../../services/ordersService";
 import { BOOKING_ACCOUNT_LABELS, orderBookingAccount } from "./orderBookingAccount";
 
@@ -205,6 +206,9 @@ export default function AirwayBillFilterModal({ orders, onClose, onGenerated, by
         {orders.length} order{orders.length === 1 ? "" : "s"} selected.{" "}
         {byCourier ? "Print them courier by courier, or pick products." : "Print them all together, or split by product."}
       </p>
+      {/* Dispatch Hub: PostEx / Leopards bills 2 or 4 to a sheet (the
+          store's version of this popup is Smartlane only). */}
+      {byCourier ? <AirwayBillsPerPage className="mb-3" /> : null}
 
       <div className="mb-4 flex flex-wrap gap-2">
         {(byCourier ? HUB_MODES : MODES).map((m) => (

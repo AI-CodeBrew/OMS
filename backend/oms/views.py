@@ -2579,7 +2579,13 @@ class OrderViewSet(viewsets.ModelViewSet):
         from integrations.barqraftar import views as barqraftar_views
         from integrations.leopards import views as leopards_views
         from integrations.leopards.models import LeopardsShipment
+        from integrations.pdf_layout import n_up, per_page_from
         from integrations.postex import views as postex_views
+
+        # Airway bills only: PostEx's and Leopards' bills 2 or 4 to an A4
+        # sheet (user, 2026-12-02). The other couriers' labels keep their
+        # own size.
+        per_page = per_page_from(request.data) if kind == "airway_bill" else 1
 
         leopards_order_ids = set(
             LeopardsShipment.objects.filter(order_id__in=[o.id for o in orders], is_active=True)
@@ -2612,9 +2618,13 @@ class OrderViewSet(viewsets.ModelViewSet):
             elif label == "PostEx":
                 render = postex_views.render_load_sheets if kind == "loadsheet" else postex_views.render_airway_bills
                 parts, error = render(ids, request.user_id, problems)
+                if parts and per_page > 1:
+                    parts = [n_up(self._merge_pdfs(parts), per_page)]
             elif label == "Leopards":
                 render = leopards_views.render_load_sheets if kind == "loadsheet" else leopards_views.render_airway_bills_for_hub
                 parts, error = render(ids, request.user_id, problems)
+                if parts and per_page > 1:
+                    parts = [n_up(self._merge_pdfs(parts), per_page)]
             elif kind == "loadsheet":
                 parts, error = self._render_smartlane_load_sheets_any_courier(group, request.user_id, problems)
             else:

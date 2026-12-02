@@ -540,31 +540,6 @@ export default function OrderDetailPanel({
         title={
           order ? (
             <span className="flex flex-wrap items-center gap-2">
-              {onPrev || onNext ? (
-                <span className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={onPrev || undefined}
-                    disabled={!onPrev || editing}
-                    title="Previous order (←)"
-                    aria-label="Previous order"
-                    className="rounded-md border border-surface-border px-2 py-0.5 text-base leading-none text-slate-600 hover:bg-surface disabled:opacity-30"
-                  >
-                    ‹
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onNext || undefined}
-                    disabled={!onNext || editing}
-                    title="Next order (→)"
-                    aria-label="Next order"
-                    className="rounded-md border border-surface-border px-2 py-0.5 text-base leading-none text-slate-600 hover:bg-surface disabled:opacity-30"
-                  >
-                    ›
-                  </button>
-                  {position ? <span className="text-xs font-normal text-slate-400">{position}</span> : null}
-                </span>
-              ) : null}
               Order {order.order_number}
               <OrderStatusBadge order={order} />
             </span>
@@ -573,6 +548,35 @@ export default function OrderDetailPanel({
           )
         }
         width="max-w-6xl"
+        // Previous / next order: bottom right, under the order (user,
+        // 2026-12-02) - the footer stays in view while the body scrolls.
+        footer={
+          order && (onPrev || onNext) ? (
+            <div className="flex items-center gap-2">
+              {position ? <span className="text-xs text-slate-400">{position}</span> : null}
+              <button
+                type="button"
+                onClick={onPrev || undefined}
+                disabled={!onPrev || editing}
+                title="Previous order (←)"
+                aria-label="Previous order"
+                className="rounded-md border border-surface-border px-3 py-1 text-lg leading-none text-slate-600 hover:bg-surface disabled:opacity-30"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                onClick={onNext || undefined}
+                disabled={!onNext || editing}
+                title="Next order (→)"
+                aria-label="Next order"
+                className="rounded-md border border-surface-border px-3 py-1 text-lg leading-none text-slate-600 hover:bg-surface disabled:opacity-30"
+              >
+                ›
+              </button>
+            </div>
+          ) : null
+        }
         // The buttons sit in the top bar, beside the order number and
         // status - above the line, not beside the tabs.
         headerRight={

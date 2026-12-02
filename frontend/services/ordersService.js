@@ -1,6 +1,7 @@
 import apiConfig from "../config/apiConfig";
 import { API_ENDPOINTS } from "../constants/apiEndpoints";
 import authService from "./authService";
+import { getAirwayBillsPerPage } from "../lib/airwayBillLayout";
 
 function buildQuery(params = {}) {
   const search = new URLSearchParams();
@@ -424,12 +425,15 @@ class OrdersService {
   // Dispatch Hub: one PDF, courier after courier, whichever courier booked
   // each order. kind: "loadsheet" | "airway_bill". `label` is a filename
   // hint. Returns which couriers failed ("" when none did) - the rest still
-  // downloaded.
+  // downloaded. Airway bills: PostEx's and Leopards' come as many to a
+  // sheet as this browser's choice (lib/airwayBillLayout.js).
   async printByCourier(kind, orderIds, label = "by-courier") {
+    const body = { kind, order_ids: orderIds };
+    if (kind === "airway_bill") body.per_page = getAirwayBillsPerPage();
     const response = await fetch(`${apiConfig.baseUrl}${API_ENDPOINTS.oms.orderPrintByCourier}`, {
       method: "POST",
       headers: authService.getAuthHeaders(),
-      body: JSON.stringify({ kind, order_ids: orderIds }),
+      body: JSON.stringify(body),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));

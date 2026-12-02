@@ -598,12 +598,17 @@ def render_airway_bills(order_ids, actor_user_id, problems=None):
 class PostExAirwayBillView(APIView):
     """POST {order_ids} or {tracking_numbers} -> one merged PDF of PostEx
     airway bills. PostEx prints at most 10 per call, so this chunks and
-    merges with pypdf rather than exposing that limit."""
+    merges with pypdf rather than exposing that limit. Optional per_page
+    (2 or 4): that many bills on each A4 sheet (integrations.pdf_layout) -
+    the download only; the saved print batch keeps PostEx's own layout."""
 
     permission_classes = [RequireModule]
     required_module = "oms"
 
     def post(self, request):
+        from integrations.pdf_layout import n_up, per_page_from
+
+        per_page = per_page_from(request.data)
         order_ids = request.data.get("order_ids") or []
         requested = [str(t).strip() for t in (request.data.get("tracking_numbers") or []) if str(t).strip()]
         if not order_ids and not requested:
@@ -614,7 +619,7 @@ class PostExAirwayBillView(APIView):
             pdf_parts, error = render_airway_bills(order_ids, request.user_id)
             if error:
                 return error
-            return HttpResponse(_merge_pdfs(pdf_parts), content_type="application/pdf")
+            return HttpResponse(n_up(_merge_pdfs(pdf_parts), per_page), content_type="application/pdf")
 
         connection = _connection(request)
         if not connection:
@@ -638,7 +643,7 @@ class PostExAirwayBillView(APIView):
             organization_id=request.organization_id, order_numbers=order_numbers,
             content=merged, actor_user_id=request.user_id, kind="airway_bill",
         )
-        return HttpResponse(merged, content_type="application/pdf")
+        return HttpResponse(n_up(merged, per_page), content_type="application/pdf")
 
 
 def _saved_load_sheets(shipments):

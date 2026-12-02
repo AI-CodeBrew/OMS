@@ -10,6 +10,7 @@ import Button, { Spinner } from "../../../components/shared/Button";
 import Checkbox from "../../../components/shared/Checkbox";
 import SearchBox from "../../../components/shared/SearchBox";
 import DateRangeFilter from "../../../components/orders/DateRangeFilter";
+import AirwayBillsPerPage from "../../../components/orders/AirwayBillsPerPage";
 import { useSessionDateRange } from "../../../store/dateFilterStore";
 import { useRememberedData, useRememberedState } from "../../../lib/pageMemory";
 import { SMARTLANE_LOAD_SHEET_COURIERS } from "../../../components/orders/statusConfig";
@@ -1121,6 +1122,8 @@ export default function BatchPage() {
               ? "Every batch, by day - one per courier booking (only the orders that got booked), plus older print-made ones. Generate a batch's airway bill / load sheet from its card; the ones already printed are kept beside it, re-downloaded exactly as generated."
               : "Every order that reached Ready to Print, grouped by day - (re-)generate an airway bill or load sheet for the whole day, whether or not anyone has printed one yet."}>Batch</h1>
         </div>
+        {/* PostEx / Leopards airway bills generated here: 1, 2 or 4 to a sheet. */}
+        <AirwayBillsPerPage className="ml-auto" />
         <button
           type="button"
           onClick={() => setShowHistory((v) => !v)}

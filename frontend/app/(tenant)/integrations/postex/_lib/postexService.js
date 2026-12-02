@@ -4,6 +4,7 @@
 // code, and vice versa.
 import apiConfig from "../../../../../config/apiConfig";
 import authService from "../../../../../services/authService";
+import { getAirwayBillsPerPage } from "../../../../../lib/airwayBillLayout";
 
 const BASE = "/api/integrations/postex";
 
@@ -94,10 +95,14 @@ const postexService = {
     return getJson("/shipments/action/", { method: "POST", body: JSON.stringify(payload) });
   },
 
-  // Merged PDF of PostEx airway bills for the given OMS orders.
+  // Merged PDF of PostEx airway bills for the given OMS orders, as many to
+  // a sheet as this browser's choice (lib/airwayBillLayout.js).
   async printAirwayBills(orderIds) {
     return this._downloadPdf(
-      "/airway-bills/", { order_ids: orderIds }, "postex-airway-bills", "Failed to print airway bills"
+      "/airway-bills/",
+      { order_ids: orderIds, per_page: getAirwayBillsPerPage() },
+      "postex-airway-bills",
+      "Failed to print airway bills"
     );
   },
 
@@ -105,7 +110,10 @@ const postexService = {
   // come from PostEx's own listing and may not be OMS orders.
   async printAirwayBillsByTracking(trackingNumbers) {
     return this._downloadPdf(
-      "/airway-bills/", { tracking_numbers: trackingNumbers }, "postex-airway-bills", "Failed to print airway bills"
+      "/airway-bills/",
+      { tracking_numbers: trackingNumbers, per_page: getAirwayBillsPerPage() },
+      "postex-airway-bills",
+      "Failed to print airway bills"
     );
   },
 

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Modal from "../shared/Modal";
 import Button from "../shared/Button";
 import AirwayBillFilterModal from "./AirwayBillFilterModal";
+import AirwayBillsPerPage from "./AirwayBillsPerPage";
 import ordersService from "../../services/ordersService";
 import barqraftarService from "../../app/(tenant)/integrations/barq-raftar/_lib/barqraftarService";
 import postexService from "../../app/(tenant)/integrations/postex/_lib/postexService";
@@ -158,9 +159,16 @@ export default function PrintByCourierModal({ request, accounts, onClose, onPrin
       {/* No close while the airway bill split step is open on top - Escape
           there should close just that one. */}
       <Modal open title={TITLES[kind]} onClose={splitAccount ? undefined : onClose} width="max-w-lg">
-        <p className="mb-3 text-sm text-slate-500">
-          {plural(orders.length)} selected. Choose the courier to download for.
-        </p>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-slate-500">
+            {plural(orders.length)} selected. Choose the courier to download for.
+          </p>
+          {/* PostEx / Leopards bills 2 or 4 to a sheet. */}
+          {kind === "airway_bill" &&
+          shownAccounts.some((account) => account === "postex" || account === "leopards") ? (
+            <AirwayBillsPerPage />
+          ) : null}
+        </div>
 
         {accounts.length === 0 ? (
           <p className="rounded-md bg-slate-50 p-3 text-sm text-slate-600">

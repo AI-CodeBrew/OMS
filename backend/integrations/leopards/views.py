@@ -707,12 +707,16 @@ def render_airway_bills_for_hub(order_ids, actor_user_id, problems=None):
 class LeopardsAirwayBillView(APIView):
     """POST {order_ids} -> one merged PDF of Leopards airway bills (slips).
     If a link answers with something that isn't a PDF, the answer is JSON
-    {"slip_links": [...]} and the page opens them instead."""
+    {"slip_links": [...]} and the page opens them instead. Optional per_page
+    (2 or 4): that many slips on each A4 sheet (integrations.pdf_layout) -
+    the download only; the saved print batch keeps Leopards' own layout."""
 
     permission_classes = [RequireModule]
     required_module = "oms"
 
     def post(self, request):
+        from integrations.pdf_layout import n_up, per_page_from
+
         order_ids = request.data.get("order_ids") or []
         if not order_ids:
             return Response({"detail": "order_ids is required"}, status=http_status.HTTP_400_BAD_REQUEST)
@@ -721,7 +725,9 @@ class LeopardsAirwayBillView(APIView):
         if error:
             return error
         if pdf_parts:
-            return HttpResponse(_merge_pdfs(pdf_parts), content_type="application/pdf")
+            return HttpResponse(
+                n_up(_merge_pdfs(pdf_parts), per_page_from(request.data)), content_type="application/pdf"
+            )
         return JsonResponse({"slip_links": links})
 
 

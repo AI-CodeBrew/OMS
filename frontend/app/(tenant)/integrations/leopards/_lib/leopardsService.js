@@ -4,6 +4,7 @@
 // code, and vice versa.
 import apiConfig from "../../../../../config/apiConfig";
 import authService from "../../../../../services/authService";
+import { getAirwayBillsPerPage } from "../../../../../lib/airwayBillLayout";
 
 const BASE = "/api/integrations/leopards";
 
@@ -87,12 +88,13 @@ const leopardsService = {
 
   // Merged PDF of Leopards slips (airway bills) for the given OMS orders.
   // If a slip link isn't a PDF the backend answers JSON {slip_links}, and
-  // the links are opened instead.
+  // the links are opened instead. As many slips to a sheet as this
+  // browser's choice (lib/airwayBillLayout.js).
   async printAirwayBills(orderIds) {
     const response = await fetch(`${apiConfig.baseUrl}${BASE}/airway-bills/`, {
       method: "POST",
       headers: authService.getAuthHeaders(),
-      body: JSON.stringify({ order_ids: orderIds }),
+      body: JSON.stringify({ order_ids: orderIds, per_page: getAirwayBillsPerPage() }),
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
