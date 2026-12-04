@@ -117,13 +117,11 @@ const CustomerProfileModal = dynamic(() => import("../../../components/customers
 // store: comma-separated store ids; product: a JSON array of product names
 // (a name can contain a comma) - both Dispatch Hub only, set by
 // the Filters popup (OrderFieldFilters). f_*: its other fields,
-// each a JSON array. low_ratio: "1" - Awaiting Confirmation's "Low delivery
-// ratio" (super admin's All Orders / Dispatch Hub only).
+// each a JSON array.
 const EMPTY_FILTERS = {
   city: "", courier_id: "", gateway: "", date_from: "", date_to: "", store: "", product: "", dispatch_requested: "",
   f_oms_id: "", f_store_order_id: "", f_customer: "", f_phone: "", f_tracking: "",
   f_shop: "", f_city: "", f_province: "", f_courier: "", f_tag: "", f_city_fix: "", f_receiving: "",
-  low_ratio: "",
 };
 // "critical" is time-dependent rather than a status an order is moved into,
 // so the backend never caches it or includes it in the warmup - leave it
@@ -185,7 +183,6 @@ function isPlainTabQuery(queryParams) {
     !queryParams.store &&
     !queryParams.product &&
     !queryParams.dispatch_requested &&
-    !queryParams.low_ratio &&
     // The Filters popup's fields.
     FIELD_FILTER_KEYS.every((k) => !queryParams[k])
   );
@@ -293,7 +290,13 @@ export default function OrdersPage() {
   });
   // Remembered too, except the dates: those always follow the dashboard
   // link or the session's shared date filter, as before.
-  const withArrivalDates = (f) => ({ ...EMPTY_FILTERS, ...(openedFromCard ? {} : f), ...initialRange });
+  // low_ratio belonged to the removed "Low delivery ratio only" button (user,
+  // 2026-12-05) - dropped if a remembered view still carries it, so nobody is
+  // left with a hidden filter they can't switch off.
+  const withArrivalDates = (f) => {
+    const { low_ratio: _removed, ...kept } = f || {};
+    return { ...EMPTY_FILTERS, ...(openedFromCard ? {} : kept), ...initialRange };
+  };
   const [filters, setFilters] = useRememberedState("filters", EMPTY_FILTERS, withArrivalDates);
   const [appliedFilters, setAppliedFilters] = useRememberedState(
     "appliedFilters", EMPTY_FILTERS, withArrivalDates
@@ -768,25 +771,14 @@ export default function OrdersPage() {
       !activeStatus.startsWith("card:") &&
       activeStatus.split(",").every((s) => EDITABLE_STATUSES.has(s.trim())));
   const showFixCities = onAwaitingConfirmation && !viewOnly;
-  // Customers' delivery ratio (red under 30%) and its filter: the super
-  // admin's All Orders / Dispatch Hub only - never a store, never a single
-  // store opened by the super admin, never an organization's "All stores"
-  // (user, 2026-12-04). The backend sends the ratio only there too.
-  const showLowRatio =
+  // Customers' delivery ratio (red pill under 30%, click for their orders):
+  // the super admin's All Orders / Dispatch Hub only - never a store, never a
+  // single store opened by the super admin, never an organization's "All
+  // stores" (user, 2026-12-04). The backend sends the ratio only there too.
+  // Its explanation line and "Low delivery ratio only" button were removed
+  // (user, 2026-12-05).
+  const showCustomerRatio =
     onAwaitingConfirmation && user?.role === "super_admin" && Boolean(user?.isDispatchHub) && !user?.isOrgAllStores;
-  const lowRatioOn = Boolean(appliedFilters.low_ratio);
-  function setLowRatio(on) {
-    const low_ratio = on ? "1" : "";
-    setFilters((f) => ({ ...f, low_ratio }));
-    setAppliedFilters((f) => ({ ...f, low_ratio }));
-    setPage(1);
-  }
-  // Leaving Awaiting Confirmation (or the Hub) drops the filter - it means
-  // nothing anywhere else.
-  useEffect(() => {
-    if (!showLowRatio && lowRatioOn) setLowRatio(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showLowRatio, lowRatioOn]);
   useEffect(() => {
     if (!showFixCities) return undefined;
     let cancelled = false;
@@ -1427,29 +1419,6 @@ export default function OrdersPage() {
           </div>
         ) : null}
 
-        {showLowRatio ? (
-          <div
-            className={`mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border px-4 py-2 ${
-              lowRatioOn ? "border-red-300 bg-red-50" : "border-surface-border bg-white"
-            }`}
-          >
-            <span className="text-sm text-slate-600">
-              <span className="mr-1.5 inline-block rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700">
-                Delivery %
-              </span>
-              Red = the customer got under 30% of their orders in all stores (returned or on the way back) - call
-              them before approving. Click the red ratio for their orders.
-            </span>
-            <Button
-              variant="secondary"
-              onClick={() => setLowRatio(!lowRatioOn)}
-              className={lowRatioOn ? "" : "!border-red-300 !text-red-700 hover:!bg-red-50"}
-            >
-              {lowRatioOn ? "Show all orders" : "Low delivery ratio only"}
-            </Button>
-          </div>
-        ) : null}
-
         {selectedIds.size > 0 ? (
           <div className="mb-3 flex items-center justify-between rounded-md border border-brand-200 bg-brand-50 px-4 py-2">
             <span className="text-sm font-medium text-brand-900">
@@ -1491,7 +1460,7 @@ export default function OrdersPage() {
                 }
               : undefined
           }
-          onOpenCustomer={showLowRatio ? setCustomerPhone : undefined}
+          onOpenCustomer={showCustomerRatio ? setCustomerPhone : undefined}
         />
         {customerPhone ? (
           <CustomerProfileModal phone={customerPhone} onClose={() => setCustomerPhone(null)} />
