@@ -45,12 +45,19 @@ const receivingsService = {
   },
 
   // The storage zone is private, so a picture is fetched with the login's
-  // headers and shown from a blob: URL (revoke it when done).
-  async imageUrl(id) {
+  // headers and shown from a blob: URL (revoke it when done). The error
+  // carries the HTTP status (404 = really not in storage); a dropped
+  // connection has none. `signal` cancels it.
+  async imageUrl(id, { signal } = {}) {
     const response = await fetch(`${apiConfig.baseUrl}${API_ENDPOINTS.oms.receivingImage(id)}`, {
       headers: authService.getAuthHeaders(),
+      signal,
     });
-    if (!response.ok) throw new Error("Couldn't load the picture");
+    if (!response.ok) {
+      const error = new Error("Couldn't load the picture");
+      error.status = response.status;
+      throw error;
+    }
     return URL.createObjectURL(await response.blob());
   },
 };

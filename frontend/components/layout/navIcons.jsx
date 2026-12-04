@@ -13,6 +13,15 @@ function Base({ children, className }) {
   );
 }
 
+// Two people - the super admin's Customers page.
+export const UsersIcon = ({ className }) => (
+  <Base className={className}>
+    <circle cx="7.5" cy="7" r="2.75" stroke="currentColor" strokeWidth="1.5" />
+    <path d="M2.5 16.5a5 5 0 0 1 10 0" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M13 4.6a2.6 2.6 0 0 1 0 4.9M14.5 12.3a4.6 4.6 0 0 1 3 4.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </Base>
+);
+
 export const ListIcon = ({ className }) => (
   <Base className={className}>
     <path d="M4 5.5h12M4 10h12M4 14.5h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />

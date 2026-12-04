@@ -34,7 +34,7 @@ def start_background_poller():
 
 def _poll_loop():
     from django.conf import settings
-    from django.db import close_old_connections
+    from django.db import close_old_connections, connections
 
     from .models import SmartlaneConnection
     from .services import poll_smartlane_statuses
@@ -67,4 +67,9 @@ def _poll_loop():
                     logger.exception("smartlane auto-poll unexpected error for org %s", org_id)
         except Exception:
             logger.exception("smartlane auto-poll loop iteration failed")
+        finally:
+            # Hand the connection back before sleeping, like the other
+            # pollers - it used to hold one of the pool's 10 the whole
+            # 15-minute sleep (outage 2026-12-04).
+            connections.close_all()
         time.sleep(interval)

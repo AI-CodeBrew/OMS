@@ -34,6 +34,7 @@ from core.models import Organization
 from core.permissions import RequireModule
 
 from .models import Courier, Receiving, ReceivingImage
+from .storage import release_db_connection
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,8 @@ class ReceivingViewSet(viewsets.ViewSet):
         ).first()
         if image is None:
             return _error("Picture not found.", status.HTTP_404_NOT_FOUND)
+        # Don't hold a pool connection through the Bunny download.
+        release_db_connection()
         try:
             with image.file.open("rb") as handle:
                 data = handle.read()

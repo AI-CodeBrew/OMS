@@ -22,7 +22,16 @@ primary_region = "sin"
   # Re-enabled (2026-09-16) - the "please publish the store" booking
   # failures were confirmed to be a Smartlane-side warehouse status issue,
   # unrelated to this poller (it reproduced identically with the poller off).
-  SMARTLANE_AUTO_POLL = "true"
+  # Off (user, 2026-12-04): Smartlane isn't used for now - its account
+  # answers 422 "Store has been deactivated" to every poll anyway. Set back
+  # to "true" to start polling again.
+  SMARTLANE_AUTO_POLL = "false"
+  # Used to follow SMARTLANE_AUTO_POLL by default (settings.base) - set on
+  # its own now that Smartlane polling is off.
+  SHOPIFY_WEBHOOK_CHECK = "true"
+  # One log line a minute on the database pool, and a warning when it's
+  # full (core/pool_monitor.py - outage 2026-12-04).
+  DB_POOL_MONITOR = "true"
   # BarqRaftar's own poller (integrations/barqraftar/poller.py) - same
   # convention as SMARTLANE_AUTO_POLL just above. NOTE: only turn this on
   # after migration 0017_barqraftar has actually been applied to the
@@ -59,7 +68,11 @@ primary_region = "sin"
   min_machines_running = 1
 
   [[http_service.checks]]
-    path = "/api/core/health/"
+    # Process-only check, no database (core.views.live). The old
+    # /api/core/health/ needed a pool connection: when the pool was full
+    # (2026-12-04) the check failed and Fly cut off ALL traffic with 503s
+    # until the machine was restarted.
+    path = "/api/core/live/"
     interval = "30s"
     timeout = "5s"
     grace_period = "30s"

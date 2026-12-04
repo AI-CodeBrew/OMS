@@ -37,6 +37,18 @@ def scan_session_end(request):
     return Response({"ended": ended})
 
 
+def live(request):
+    """Fly's health check (fly.toml): is this server process up and
+    answering? Never touches the database. On 2026-12-04 the check was
+    /api/core/health/ - which needs a pool connection - so when the pool
+    was full the check failed too and Fly sent every request a 503, even
+    ones that needed no database. The frontend keeps using
+    /api/core/health/ for the database's own status."""
+    response = HttpResponse("ok", content_type="text/plain")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def health_plain(request):

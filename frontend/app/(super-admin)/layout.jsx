@@ -21,6 +21,7 @@ import {
   GridIcon,
   GearIcon,
   AlertIcon,
+  UsersIcon,
 } from "../../components/layout/navIcons";
 import adminTeamService from "../../services/adminTeamService";
 import BrandLogo from "../../components/shared/BrandLogo";
@@ -110,6 +111,14 @@ const NAV = [
     label: "Cities",
     icon: GridIcon,
     match: (path) => path.startsWith("/admin/cities"),
+  },
+  {
+    // Every customer by phone, across all stores, with delivery ratio.
+    href: "/admin/customers",
+    page: "customers",
+    label: "Customers",
+    icon: UsersIcon,
+    match: (path) => path.startsWith("/admin/customers"),
   },
 ];
 

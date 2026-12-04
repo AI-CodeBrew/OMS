@@ -89,9 +89,18 @@ ASGI_APPLICATION = "config.asgi.application"
 _db_url = env("DATABASE_URL", required=True)
 _db = urlparse(_db_url)
 
+# Longest any single query may run before Postgres cancels it (core/
+# db_backend - after the 2026-12-04 outage, where hung queries held every
+# pool connection). 0 = no limit. Never on the transaction pooler (6543):
+# a session SET there would stick to a shared server connection, and it's
+# the port the `fly ssh` shell uses for migrations, which may run long.
+DB_STATEMENT_TIMEOUT_MS = 0 if _db.port == 6543 else int(env("DB_STATEMENT_TIMEOUT_MS", default="30000"))
+
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        # Django's PostgreSQL backend + the time limit above.
+        "ENGINE": "core.db_backend",
+        "STATEMENT_TIMEOUT_MS": DB_STATEMENT_TIMEOUT_MS,
         "NAME": _db.path.lstrip("/"),
         # urlparse does NOT percent-decode credentials - a password with
         # special characters (@, !, etc.) will silently fail auth without
@@ -348,6 +357,12 @@ SHOPIFY_WEBHOOK_CHECK = (
     env("SHOPIFY_WEBHOOK_CHECK", default="true" if SMARTLANE_AUTO_POLL else "false").lower() == "true"
 )
 SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS = int(env("SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS", default="300"))
+# Logs the database pool (core/pool_monitor.py): once a minute how many of
+# its connections are in use and how many requests waited or timed out, and
+# a warning within seconds when it's full - so if it fills up again the log
+# shows it (outage 2026-12-04). On where fly.toml sets it, off locally.
+DB_POOL_MONITOR = env("DB_POOL_MONITOR", default="false").lower() == "true"
+DB_POOL_MONITOR_INTERVAL_SECONDS = int(env("DB_POOL_MONITOR_INTERVAL_SECONDS", default="60"))
 # The read-only live data API's key (oms/export_api.py) - sent as the
 # X-API-Key header. Empty = the API is switched off. Set as a Fly secret.
 EXPORT_API_KEY = env("EXPORT_API_KEY", default="")

@@ -103,7 +103,7 @@ def start_background_check():
 
 def _loop():
     from django.conf import settings
-    from django.db import close_old_connections
+    from django.db import close_old_connections, connections
 
     while True:
         try:
@@ -111,4 +111,8 @@ def _loop():
             check_resync_stores()
         except Exception:
             logger.exception("shopify webhook check round failed")
+        finally:
+            # Hand the connection back before sleeping - it used to hold one
+            # of the pool's 10 the whole 5-minute sleep (outage 2026-12-04).
+            connections.close_all()
         time.sleep(settings.SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS)

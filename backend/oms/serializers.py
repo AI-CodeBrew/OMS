@@ -300,6 +300,11 @@ class OrderSerializer(serializers.ModelSerializer):
     # "status", "sent"}; null when the courier can't say or the view didn't
     # ask.
     advice_open = serializers.SerializerMethodField()
+    # Awaiting Confirmation, super admin's All Orders / Dispatch Hub only:
+    # the customer's delivery ratio over every store (oms.customers.ratio_map)
+    # - {phone, orders, delivered, returned, cancelled, in_progress, ratio,
+    # low}; null everywhere else (stores never get it).
+    customer_ratio = serializers.SerializerMethodField()
     # Not Received / Received - Good / Damaged ... (services.receiving_status).
     receiving_status = serializers.SerializerMethodField()
 
@@ -358,6 +363,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "shipper_advice_history",
             "duplicate_of",
             "advice_open",
+            "customer_ratio",
             "total_amount",
             "coupon_discount",
             "extra_discount",
@@ -489,6 +495,9 @@ class OrderSerializer(serializers.ModelSerializer):
 
     def get_advice_open(self, order):
         return (self.context.get("advice_map") or {}).get(str(order.id))
+
+    def get_customer_ratio(self, order):
+        return (self.context.get("customer_ratio_map") or {}).get(str(order.id))
 
     def get_shipper_advice_history(self, order):
         if not self.context.get("with_advice_history"):

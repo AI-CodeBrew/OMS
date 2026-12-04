@@ -2,6 +2,7 @@ import uuid
 from decimal import Decimal
 
 from django.db import models
+from django.db.models import F, Func
 from django.db.models.expressions import RawSQL
 from django.utils import timezone
 
@@ -128,6 +129,19 @@ class Order(TenantScopedModel):
     original_order_number = models.CharField(max_length=50, blank=True, default="")
     customer_name = models.CharField(max_length=255)
     customer_phone = models.CharField(max_length=50, blank=True, default="")
+    # The customer across every store (customer profiling, user 2026-12-04):
+    # the phone cleaned the way approval_checks.normalize_phone does it -
+    # "+92 305-4094932" -> "03054094932" - by the SQL function oms.phone_key
+    # (migration 0061); NULL when it can't be read as an 11-digit number.
+    # Postgres fills it on every write (webhooks, imports, bulk updates), so
+    # it can't drift from the phone. Read by oms.customers.
+    customer_phone_key = models.GeneratedField(
+        expression=Func(
+            F("customer_phone"), function="oms.phone_key", output_field=models.CharField(max_length=11)
+        ),
+        output_field=models.CharField(max_length=11),
+        db_persist=True,
+    )
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default="pending_cod")
     total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     # Set only for orders synced from Shopify - lets webhook/sync upsert
@@ -421,6 +435,12 @@ class Order(TenantScopedModel):
             models.Index(
                 fields=["organization", "smartlane_checked_at"],
                 name="oms_order_org_sl_checked_idx",
+            ),
+            # A customer's orders in every store (oms.customers).
+            models.Index(
+                fields=["customer_phone_key"],
+                name="oms_order_phone_key_idx",
+                condition=models.Q(customer_phone_key__isnull=False),
             ),
         ]
 

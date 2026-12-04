@@ -117,38 +117,133 @@ function PicturePreview({ url, name }) {
   );
 }
 
+// Saved pictures load a few at a time, only once they're on screen, and
+// retry. The page used to fetch every full-size photo at once (~30 x 2-4 MB
+// through one small server) and some never came back - all shown as "Not
+// found" although they were safe in storage (live log, 2026-12-04).
+const MAX_PARALLEL = 4;
+const RETRY_DELAYS_MS = [1500, 4000];
+let activeLoads = 0;
+const waitingLoads = [];
+
+function runQueued(task) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeLoads += 1;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeLoads -= 1;
+          const next = waitingLoads.shift();
+          if (next) next();
+        });
+    };
+    if (activeLoads < MAX_PARALLEL) start();
+    else waitingLoads.push(start);
+  });
+}
+
+function wait(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+// One picture: queued, then retried twice on a dropped connection. 404 / 403
+// are final - the picture really is missing / not this login's.
+async function loadPicture(id, signal) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      // A picture scrolled away / closed while it waited doesn't load at all.
+      return await runQueued(() => (signal.aborted ? Promise.resolve("") : receivingsService.imageUrl(id, { signal })));
+    } catch (err) {
+      const final = err.status === 404 || err.status === 403 || err.name === "AbortError";
+      if (final || attempt >= RETRY_DELAYS_MS.length || signal.aborted) throw err;
+      await wait(RETRY_DELAYS_MS[attempt], signal);
+    }
+  }
+}
+
 // A saved picture: the storage zone is private, so it's fetched with the
 // login's headers and shown from a blob: URL.
 function Thumb({ image, onOpen }) {
+  const ref = useRef(null);
+  const [visible, setVisible] = useState(false);
+  const [attempt, setAttempt] = useState(0); // bumped by "Retry"
   const [url, setUrl] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [state, setState] = useState("waiting"); // waiting | loaded | missing | failed
+
+  // Start only when on screen (or nearly).
   useEffect(() => {
-    let alive = true;
+    const el = ref.current;
+    if (!el || visible) return undefined;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "300px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+    const controller = new AbortController();
     let made = "";
-    receivingsService
-      .imageUrl(image.id)
+    setState("waiting");
+    loadPicture(image.id, controller.signal)
       .then((u) => {
+        if (!u) return;
         made = u;
-        if (alive) setUrl(u);
-        else URL.revokeObjectURL(u);
+        if (controller.signal.aborted) URL.revokeObjectURL(u);
+        else {
+          setUrl(u);
+          setState("loaded");
+        }
       })
-      .catch(() => alive && setFailed(true));
+      .catch((err) => {
+        if (!controller.signal.aborted) setState(err.status === 404 ? "missing" : "failed");
+      });
     return () => {
-      alive = false;
+      controller.abort();
       if (made) URL.revokeObjectURL(made);
     };
-  }, [image.id]);
+  }, [visible, attempt, image.id]);
+
+  function onClick() {
+    if (url) onOpen(url, image.name);
+    else if (state === "failed") setAttempt((n) => n + 1);
+  }
+
   return (
     <button
+      ref={ref}
       type="button"
-      onClick={() => url && onOpen(url, image.name)}
-      title={image.name}
+      onClick={onClick}
+      title={state === "failed" ? `${image.name} - couldn't load, tap to try again` : image.name}
       className="h-16 w-16 shrink-0 overflow-hidden rounded-md border border-surface-border bg-slate-100 hover:ring-2 hover:ring-brand-500"
     >
       {url ? (
         <Picture url={url} name={image.name} />
+      ) : state === "failed" ? (
+        <span className="flex h-full w-full flex-col items-center justify-center text-[10px] leading-tight text-slate-500">
+          <span aria-hidden="true" className="text-sm">↻</span>
+          Retry
+        </span>
       ) : (
-        <span className="text-[10px] text-slate-400">{failed ? "Not found" : "…"}</span>
+        <span className="text-[10px] text-slate-400">{state === "missing" ? "Missing" : "…"}</span>
       )}
     </button>
   );

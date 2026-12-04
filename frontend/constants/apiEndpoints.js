@@ -58,6 +58,9 @@ export const API_ENDPOINTS = {
     city: (id) => `/api/core/admin/cities/${id}/`,
     citySpellings: "/api/core/admin/cities/spellings/",
     citySpelling: (id) => `/api/core/admin/cities/spellings/${id}/`,
+    // Customers by phone across every store (super admin only).
+    customers: "/api/core/admin/customers/",
+    customer: (phone) => `/api/core/admin/customers/${encodeURIComponent(phone)}/`,
     inventory: "/api/core/admin/inventory/",
     inventoryReport: (id) => `/api/core/admin/inventory/${id}/report/`,
     ticket: (id) => `/api/core/admin/tickets/${id}/`,

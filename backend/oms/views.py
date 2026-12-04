@@ -42,7 +42,7 @@ from integrations.serializers import SmartlaneShipmentSerializer
 from integrations.services import InventorySyncError, create_order_on_shopify
 from wms.services import InsufficientStock
 
-from . import csv_report, importers, order_importer, services
+from . import csv_report, customers, importers, order_importer, services
 from .scan_codes import scanned_code
 from .order_filters import apply_field_filters as _apply_field_filters
 from .models import (
@@ -585,6 +585,10 @@ class OrderViewSet(viewsets.ModelViewSet):
                 "probability_map": probability_map,
                 "duplicate_map": services.get_duplicate_map(rows),
                 "advice_map": services.advice_open_map(rows),
+                # Super admin's All Orders / Dispatch Hub only (user).
+                "customer_ratio_map": (
+                    customers.ratio_map(rows) if customers.ratio_allowed(request) else {}
+                ),
             }
         )
         if page is not None:
@@ -600,6 +604,11 @@ class OrderViewSet(viewsets.ModelViewSet):
         # services.filter_dashboard_type.
         if params.get("dash_group"):
             qs = services.filter_dashboard_type(qs, params["dash_group"], params.get("dash_type") or "")
+        # Awaiting Confirmation's "Low delivery ratio": customers under
+        # customers.LOW_RATIO % over every store. Super admin's All Orders /
+        # Dispatch Hub only - ignored anywhere else.
+        if params.get("low_ratio") and customers.ratio_allowed(self.request):
+            qs = qs.filter(customer_phone_key__in=customers.low_ratio_keys())
         status_param = params.get("status")
         if status_param:
             status_list = [s.strip() for s in status_param.split(",") if s.strip()]
@@ -2909,6 +2918,10 @@ class PrintBatchViewSet(viewsets.ReadOnlyModelViewSet):
     def download(self, request, pk=None):
         batch = self.get_object()
         ext = "pdf" if batch.content_type == "application/pdf" else "html"
+        # Don't hold a pool connection through the Bunny download.
+        from .storage import release_db_connection
+
+        release_db_connection()
         try:
             with batch.file.open("rb") as handle:
                 content = handle.read()

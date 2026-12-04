@@ -104,6 +104,19 @@ class BunnyStorage(Storage):
         raise NotImplementedError("print batch files are served by the download endpoint")
 
 
+def release_db_connection():
+    """Hands this request's database connection back to the pool before a
+    slow storage read. A Bunny download (a 2-4 MB photo, a PDF) can take
+    seconds, and the pool has only 10 connections - the Receivings page
+    loads ~30 pictures at once (outage 2026-12-04). Anything later in the
+    request that needs the database simply takes one again. Kept inside a
+    transaction (atomic block), where closing would break it."""
+    from django.db import connection
+
+    if not connection.in_atomic_block:
+        connection.close()
+
+
 def print_batch_storage():
     """PrintBatch.file's storage: Bunny when its zone and key are set,
     otherwise the plain filesystem (fine on a dev machine, NOT persistent

@@ -41,6 +41,8 @@ PAGES = [
     {"key": "logs", "label": "Logs", "hint": "Activity and order logs"},
     {"key": "tickets", "label": "Tickets", "hint": "Store tickets"},
     {"key": "cities", "label": "Cities", "hint": "The city list"},
+    {"key": "customers", "label": "Customers",
+     "hint": "Every customer by phone number, across all stores, with their delivery ratio"},
 ]
 PAGE_KEYS = [p["key"] for p in PAGES]
 
@@ -82,6 +84,7 @@ _ADMIN_PATHS = [
     ("integrations/", ("integrations",)),
     ("tickets/", ("tickets",)),
     ("cities/", ("cities",)),
+    ("customers/", ("customers",)),
     ("inventory/", ("inventory",)),
     ("invoices/", ("invoices",)),
 ]

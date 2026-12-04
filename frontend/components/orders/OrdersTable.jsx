@@ -10,6 +10,7 @@ import { STATUS_LABELS, cardTab, latestTag } from "./statusConfig";
 import { formatDateTime } from "../../lib/formatDate";
 import { AdviceOpenBadge } from "./AdviceOpen";
 import ReceivingStatus from "./ReceivingStatus";
+import RatioPill, { ratioSummary } from "../customers/RatioPill";
 
 // A self-delivered order's courier - shown as its Tracking ID too (no CN).
 const SELF_DELIVER = "Self Deliver";
@@ -237,6 +238,10 @@ export default function OrdersTable({
   // Row ⋮ menu: "Recreate order" - the form then asks Replacement or New
   // order before opening pre-filled from this order.
   onRecreate,
+  // The red delivery ratio under the customer's name opens their profile
+  // (phone). The ratio itself only ever comes from the backend for the super
+  // admin's All Orders / Dispatch Hub, Awaiting Confirmation (customer_ratio).
+  onOpenCustomer,
 }) {
   const allSelected = orders.length > 0 && orders.every((o) => selectedIds.has(o.id));
   const someSelected = orders.some((o) => selectedIds.has(o.id));
@@ -357,6 +362,19 @@ export default function OrdersTable({
                   <div className="truncate" title={order.customer_name}>
                     {order.customer_name}
                   </div>
+                  {/* Under 30% delivered in all stores - call before approving. */}
+                  {order.customer_ratio?.low ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCustomer?.(order.customer_ratio.phone)}
+                      className="mt-0.5 block"
+                    >
+                      <RatioPill
+                        stats={order.customer_ratio}
+                        title={`${ratioSummary(order.customer_ratio)}. Call the customer before approving - click for their orders.`}
+                      />
+                    </button>
+                  ) : null}
                 </td>
                 {showProductColumn ? (
                   <td className="px-3 py-1.5 text-slate-700">

@@ -6,6 +6,8 @@ from . import admin_views, notification_views, team_views, views
 
 urlpatterns = [
     path("health/", views.health, name="health"),
+    # Fly's health check - no database (views.live).
+    path("live/", views.live, name="live"),
     path("health/protected/", views.health_protected, name="health-protected"),
     path("team/", team_views.team_members, name="team-members"),
     path("team/<uuid:user_id>/", team_views.team_member_detail, name="team-member-detail"),
@@ -90,6 +92,7 @@ urlpatterns = [
     # here for the IP allowlist.
     path("admin/tickets/", include("oms.admin_urls")),
     path("admin/cities/", include("oms.city_admin_urls")),
+    path("admin/customers/", include("oms.customer_admin_urls")),
     path("admin/inventory/", include("wms.inventory_admin_urls")),
     # Same reason - lives in the finance app but is mounted here for the
     # IP allowlist.
