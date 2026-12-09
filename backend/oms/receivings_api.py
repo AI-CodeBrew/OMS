@@ -8,8 +8,15 @@ several stores (core.org_group) sees all of its stores' receivings on every
 store's page, with the store's name; the store admin gives staff the page
 through their role ("Receivings").
 
-    GET    /api/oms/receivings/                  latest receivings (+ ?kind=) and the courier list
-    POST   /api/oms/receivings/                  multipart: kind, courier, received_on, note, images
+The Dispatch Hub has the page too (user, 2026-12-09 - orders are
+dispatched from there): it lists the Hub's own receivings and every Hub
+store's, each with its store's name. One added in the Hub is the Hub's own
+(kept on FynkTech's hidden platform org, core.platform_service - no store
+sees it) unless a store is picked, which puts it on that store's page too.
+Super admin staff get it as "Dispatch Hub · Receivings" (core.admin_pages).
+
+    GET    /api/oms/receivings/                  latest receivings (+ ?kind=, Hub: ?store=hub|<id>) and the courier list
+    POST   /api/oms/receivings/                  multipart: kind, courier, received_on, note, images (Hub: store)
     DELETE /api/oms/receivings/<id>/             a receiving and its pictures
     GET    /api/oms/receivings/images/<id>/      one picture (the zone is private - no public URL)
 """
@@ -32,6 +39,8 @@ from rest_framework.response import Response
 from core import org_group
 from core.models import Organization
 from core.permissions import RequireModule
+from core.platform_service import get_platform_organization, platform_organization_id
+from core.scoping import is_hub_request
 
 from .models import Courier, Receiving, ReceivingImage
 from .storage import release_db_connection
@@ -58,10 +67,20 @@ IMAGE_EXTENSIONS = set(IMAGE_TYPES)
 # act as the logged-in user - so it's refused.
 BLOCKED_IMAGE_TYPES = {"image/svg+xml"}
 BLOCKED_EXTENSIONS = {".svg", ".svgz"}
+# The Hub's own receivings: `store` value and the name shown for them.
+HUB_OWNER = "hub"
+HUB_LABEL = "Dispatch Hub"
 
 
 def _error(message, code=status.HTTP_400_BAD_REQUEST):
     return Response({"detail": message}, status=code)
+
+
+def _in_hub(request):
+    """The super admin operating the Dispatch Hub (or its every-store All
+    Orders) - not an organization login's read-only "All stores", which
+    keeps the store-side page."""
+    return is_hub_request(request) and getattr(request, "is_super_admin", False)
 
 
 def _safe_name(name):
@@ -98,15 +117,33 @@ class ReceivingViewSet(viewsets.ViewSet):
 
     def _store_ids(self, request):
         """Every store of this store's organization - just this one when it
-        stands alone."""
+        stands alone. In the Hub: its stores, plus the Hub's own."""
+        if _in_hub(request):
+            ids = [str(i) for i in request.organization_ids]
+            platform = platform_organization_id()
+            if platform:
+                ids.append(str(platform))
+            return ids
         return org_group.group_ids(request.organization_id) or [str(request.organization_id)]
 
-    def _receivings(self, request):
+    def _shown_ids(self, request):
+        """_store_ids narrowed by the Hub's store filter (?store=hub for the
+        Hub's own, or a store's id); everything elsewhere."""
+        ids = self._store_ids(request)
+        wanted = (request.query_params.get("store") or "").strip()
+        if not _in_hub(request) or not wanted:
+            return ids
+        if wanted == HUB_OWNER:
+            platform = platform_organization_id()
+            return [str(platform)] if platform else []
+        return [wanted] if wanted in ids else ids
+
+    def _receivings(self, request, ids=None):
         # Pictures through all_objects: the default (tenant) manager would
         # drop another store's pictures from the organization's list.
-        return Receiving.all_objects.filter(organization_id__in=self._store_ids(request)).prefetch_related(
-            Prefetch("images", queryset=ReceivingImage.all_objects.order_by("created_at"))
-        )
+        return Receiving.all_objects.filter(
+            organization_id__in=self._store_ids(request) if ids is None else ids
+        ).prefetch_related(Prefetch("images", queryset=ReceivingImage.all_objects.order_by("created_at")))
 
     def _courier_names(self, request):
         names = {}
@@ -136,26 +173,44 @@ class ReceivingViewSet(viewsets.ViewSet):
         }
 
     def _store_names(self, request):
+        """{organization id: name} when receivings show their store - an
+        organization with several stores, and always in the Hub (the Hub's
+        own as "Dispatch Hub"). Empty otherwise."""
         ids = self._store_ids(request)
-        if len(ids) < 2:
+        hub = _in_hub(request)
+        if not hub and len(ids) < 2:
             return {}
-        return {str(i): n for i, n in Organization.objects.filter(id__in=ids).values_list("id", "name")}
+        names = {str(i): n for i, n in Organization.objects.filter(id__in=ids).values_list("id", "name")}
+        platform = platform_organization_id()
+        if hub and platform:
+            names[str(platform)] = HUB_LABEL
+        return names
 
     # -- endpoints --------------------------------------------------------
 
     def list(self, request):
-        qs = self._receivings(request)
+        ids = self._shown_ids(request)
+        qs = self._receivings(request, ids)
         kind = request.query_params.get("kind") or ""
         if kind in KINDS:
             qs = qs.filter(kind=kind)
-        counts = {k: Receiving.all_objects.filter(organization_id__in=self._store_ids(request), kind=k).count() for k in KINDS}
+        counts = {k: Receiving.all_objects.filter(organization_id__in=ids, kind=k).count() for k in KINDS}
         names = self._store_names(request)
-        return Response({
+        payload = {
             "receivings": [self._json(r, names) for r in qs[:LIST_LIMIT]],
             "counts": counts,
             "couriers": self._courier_names(request),
             "grouped": bool(names),
-        })
+        }
+        if _in_hub(request):
+            # The Hub's stores, for the popup's "For" picker and the filter.
+            hub_stores = {str(i) for i in request.organization_ids}
+            payload["hub"] = True
+            payload["stores"] = sorted(
+                ({"id": i, "name": n} for i, n in names.items() if i in hub_stores),
+                key=lambda s: s["name"].lower(),
+            )
+        return Response(payload)
 
     def create(self, request):
         data = request.data
@@ -189,7 +244,18 @@ class ReceivingViewSet(viewsets.ViewSet):
             if upload.size > MAX_IMAGE_BYTES:
                 return _error(f"{upload.name} is bigger than 15 MB.")
 
-        store_id = request.organization_id
+        if _in_hub(request):
+            # The Hub's own (no store sees it), or the picked Hub store's -
+            # then it's on that store's page too.
+            target = (data.get("store") or "").strip()
+            if not target or target == HUB_OWNER:
+                store_id = get_platform_organization().id
+            elif target in {str(i) for i in request.organization_ids}:
+                store_id = target
+            else:
+                return _error("Pick the Dispatch Hub or one of its stores.")
+        else:
+            store_id = request.organization_id
         saved = []
         try:
             with transaction.atomic():

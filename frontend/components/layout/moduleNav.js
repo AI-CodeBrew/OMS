@@ -195,7 +195,7 @@ export function getActiveModule(pathname) {
 // doesn't apply - one fixed set of pages instead, none of them WMS
 // inventory/Settings/Integrations/Billing (all genuinely single-store).
 const HUB_ALLOWED_PREFIXES = [
-  "/dashboard", "/orders", "/critical-orders", "/returns", "/reports", "/batch", "/tickets",
+  "/dashboard", "/orders", "/critical-orders", "/receivings", "/returns", "/reports", "/batch", "/tickets",
 ];
 
 /** Header tabs visible for the current user (JWT modules + org-admin gates). */
@@ -353,5 +353,7 @@ export const HUB_SIDEBAR_ITEMS = [
   { label: "Dashboard", href: "/dashboard", icon: DashboardIcon, page: "oms.dashboard" },
   { label: "All Orders", href: "/orders", icon: GridIcon, page: "oms.orders" },
   { label: "Critical Orders", href: "/critical-orders", icon: AlertIcon, page: "oms.critical_orders" },
+  // The Hub's own receivings and its stores' (user, 2026-12-09).
+  { label: "Receivings", href: "/receivings", icon: CameraIcon, page: "oms.receivings" },
   { label: "Returns Desk", href: "/returns", icon: UndoIcon, page: "wms.returns_desk" },
 ];

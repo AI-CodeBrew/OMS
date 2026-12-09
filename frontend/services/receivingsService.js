@@ -21,19 +21,26 @@ async function request(url, options = {}) {
 }
 
 const receivingsService = {
-  // {receivings, counts, couriers, grouped}
-  list(kind = "") {
-    const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  // {receivings, counts, couriers, grouped} - in the Dispatch Hub also
+  // {hub: true, stores: [{id, name}]}. store (Hub only): "" every one,
+  // "hub" the Hub's own, or a store's id.
+  list(kind = "", store = "") {
+    const params = new URLSearchParams();
+    if (kind) params.set("kind", kind);
+    if (store) params.set("store", store);
+    const qs = params.toString() ? `?${params}` : "";
     return request(`${apiConfig.baseUrl}${API_ENDPOINTS.oms.receivings}${qs}`);
   },
 
-  // files: File[] from the gallery picker. Answers {receiving}.
-  create({ kind, courier, receivedOn, note, files }) {
+  // files: File[] from the gallery picker. store (Hub only): "hub" for the
+  // Hub's own, or a Hub store's id. Answers {receiving}.
+  create({ kind, courier, receivedOn, note, files, store }) {
     const form = new FormData();
     form.append("kind", kind);
     form.append("courier", courier || "");
     form.append("received_on", receivedOn || "");
     form.append("note", note || "");
+    if (store) form.append("store", store);
     files.forEach((file) => form.append("images", file, file.name));
     // No Content-Type: the browser sets the multipart boundary itself
     // (request() drops it for a FormData body).

@@ -513,14 +513,15 @@ def acknowledge_order(order, *, actor_user_id=None):
     approved. An order whose only problem is its city goes to City Issue
     instead, to be fixed there (resolve_city_issue) and then approved."""
     from .approval_checks import approval_problems, city_problem
+    from .error_labels import approve_error
 
     problems = approval_problems(order, include_city=False)
     if problems:
-        raise InvalidTransition("Can't approve - " + "; ".join(problems))
+        raise InvalidTransition(approve_error(problems))
     problem = city_problem(order.city)
     if problem:
         if order.status == "city_issue":
-            raise InvalidTransition(f"Can't approve - {problem}")
+            raise InvalidTransition(approve_error([problem]))
         return _transition(order, "city_issue", actor_user_id=actor_user_id, note=problem)
     return _transition(order, "awaiting_assigning", actor_user_id=actor_user_id)
 
@@ -535,15 +536,16 @@ def resolve_city_issue(order, *, new_city, actor_user_id=None):
     corrected - only to a city on the couriers' list, and only if the rest
     of the order passes the approval checks too."""
     from .approval_checks import approval_problems, city_key, city_problem
+    from .error_labels import approve_error
     from .models import City
 
     new_city = " ".join((new_city or "").split())
     problem = city_problem(new_city)
     if problem:
-        raise InvalidTransition(f"Can't approve - {problem}")
+        raise InvalidTransition(approve_error([problem]))
     problems = approval_problems(order, include_city=False)
     if problems:
-        raise InvalidTransition("Can't approve - " + "; ".join(problems))
+        raise InvalidTransition(approve_error(problems))
     # Saved as the list spells it ("lahore" -> "Lahore").
     listed = City.objects.filter(name_key=city_key(new_city)).values_list("name", flat=True).first()
     old_city = order.city
@@ -624,10 +626,11 @@ def approve_order(order, *, actor_user_id=None):
     on a prepaid order (oms.approval_checks). Anything wrong keeps it where
     it is, with every problem listed."""
     from .approval_checks import approval_problems
+    from .error_labels import approve_error
 
     problems = approval_problems(order)
     if problems:
-        raise InvalidTransition("Can't approve - " + "; ".join(problems))
+        raise InvalidTransition(approve_error(problems))
     return _transition(order, "approved", actor_user_id=actor_user_id)
 
 
@@ -2020,9 +2023,11 @@ def push_order_to_smartlane(order, *, actor_user_id=None, force=False, account="
             store_order_id=platform_reference or None,
         )
     except smartlane_client.SmartlaneAPIError as exc:
+        from .error_labels import short_label
+
         order.order_number = old_number
         logger.error("smartlane booking REJECTED for %s: %s", order.order_number, exc)
-        raise SmartlaneBookingError(str(exc)) from exc
+        raise SmartlaneBookingError(short_label(str(exc), order_number=order.order_number) or str(exc)) from exc
     if new_number:
         order.order_number = old_number
         renumber_for_rebooking(order, courier_label="Smartlane", actor_user_id=actor_user_id, new_number=new_number)

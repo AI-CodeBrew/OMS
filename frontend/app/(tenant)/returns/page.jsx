@@ -2,7 +2,7 @@
 
 import useOrderNav from "../../../components/orders/useOrderNav";
 import usePageAccess from "../../../lib/usePageAccess";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import ordersService from "../../../services/ordersService";
 import wmsService from "../../../services/wmsService";
@@ -142,7 +142,12 @@ export default function ReturnsPage() {
   // The details panel's previous / next arrows step through this list.
   const orderNav = useOrderNav(orders, detailOrderId, setDetailOrderId);
 
+  // Which load is the latest - an older one answering late (a card
+  // clicked, then another) must not put its card's rows back.
+  const latestLoad = useRef(0);
+
   const load = useCallback(async () => {
+    const call = ++latestLoad.current;
     const cached = recall()?.[viewKey];
     if (cached) {
       // Seen before: its rows at once, refreshed quietly below.
@@ -150,6 +155,10 @@ export default function ReturnsPage() {
       setCount(cached.count);
       setSummary(cached.summary);
     } else {
+      // Not seen yet: the previous card's rows go at once and "Loading…"
+      // shows, so the card and its list switch together (user, 2026-12-09).
+      setOrders([]);
+      setCount(0);
       setLoading(true);
     }
     setError("");
@@ -172,14 +181,17 @@ export default function ReturnsPage() {
         // Same filters as the table, so the cards describe the slice on screen.
         ordersService.returnsSummary(filters),
       ]);
+      // Kept for Back / a later click either way - it's this view's answer.
+      remember({ ...(recall() || {}), [viewKey]: { orders: data.results || [], count: data.count || 0, summary: summaryData } });
+      if (call !== latestLoad.current) return;
       setOrders(data.results || []);
       setCount(data.count || 0);
       setSummary(summaryData);
-      remember({ ...(recall() || {}), [viewKey]: { orders: data.results || [], count: data.count || 0, summary: summaryData } });
     } catch (err) {
+      if (call !== latestLoad.current) return;
       setError(err.message || "Failed to load returns");
     } finally {
-      setLoading(false);
+      if (call === latestLoad.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, pageSize, bucket, appliedSearch, dateFrom, dateTo]);

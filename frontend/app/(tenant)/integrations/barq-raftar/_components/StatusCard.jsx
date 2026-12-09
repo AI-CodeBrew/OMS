@@ -188,7 +188,7 @@ export default function StatusCard({ status, onChanged, onDisconnect, onError, o
         </div>
         <p className="mt-1 text-xs text-slate-500">
           BarqRaftar has no self-service webhook setup - email this URL to support@barqraftar.pk to
-          register it. Statuses still update automatically every few minutes via Sync now until then.
+          register it. Until then statuses update automatically every 8 hours, or right away with Sync now.
         </p>
       </div>
 

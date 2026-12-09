@@ -42,6 +42,10 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    # Must stay first (outermost): gives the request's DB connection back to
+    # the pool from the thread that used it, even when Daphne kills the
+    # request - see core/db_release.py (live pool leak 2026-12-09).
+    "core.db_release.ReleaseDbConnectionMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     # TODO(re-enable): IP allowlist for /api/core/admin/*.
@@ -363,6 +367,11 @@ SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS = int(env("SHOPIFY_WEBHOOK_CHECK_INTERVAL
 # shows it (outage 2026-12-04). On where fly.toml sets it, off locally.
 DB_POOL_MONITOR = env("DB_POOL_MONITOR", default="false").lower() == "true"
 DB_POOL_MONITOR_INTERVAL_SECONDS = int(env("DB_POOL_MONITOR_INTERVAL_SECONDS", default="60"))
+# The monitor rebuilds a stuck pool by itself (core/pool_monitor.py,
+# live outage 2026-12-09): at once when connections were lost, or after
+# this many seconds full with requests waiting.
+DB_POOL_SELF_HEAL = env("DB_POOL_SELF_HEAL", default="true").lower() == "true"
+DB_POOL_STUCK_SECONDS = int(env("DB_POOL_STUCK_SECONDS", default="120"))
 # The read-only live data API's key (oms/export_api.py) - sent as the
 # X-API-Key header. Empty = the API is switched off. Set as a Fly secret.
 EXPORT_API_KEY = env("EXPORT_API_KEY", default="")

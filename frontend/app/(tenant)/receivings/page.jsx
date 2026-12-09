@@ -7,6 +7,10 @@ import Modal from "../../../components/shared/Modal";
 import usePageAccess from "../../../lib/usePageAccess";
 import receivingsService from "../../../services/receivingsService";
 
+// In the Dispatch Hub: the Hub's own receivings (the `store` value the
+// backend reads, oms/receivings_api.py HUB_OWNER).
+const HUB_OWNER = "hub";
+
 // The three kinds (backend oms.models.Receiving.KIND_CHOICES).
 const KINDS = [
   {
@@ -249,9 +253,12 @@ function Thumb({ image, onOpen }) {
   );
 }
 
-// The popup: courier, pictures from the gallery, optional note.
-function ReceivingModal({ kind, couriers, onClose, onSaved }) {
+// The popup: courier, pictures from the gallery, optional note. In the
+// Dispatch Hub (`stores` given) also who it's for: the Hub itself, or one
+// of its stores - then that store sees it on its own Receivings page too.
+function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved }) {
   const meta = KINDS.find((k) => k.key === kind);
+  const [store, setStore] = useState(defaultStore || HUB_OWNER);
   const [courier, setCourier] = useState("");
   // The day the goods came in: today by default, changeable.
   const [receivedOn, setReceivedOn] = useState(todayLocal);
@@ -312,6 +319,7 @@ function ReceivingModal({ kind, couriers, onClose, onSaved }) {
         receivedOn,
         note,
         files: files.map((f) => f.file),
+        store: stores ? store : undefined,
       });
       onSaved(data.receiving);
     } catch (err) {
@@ -338,6 +346,29 @@ function ReceivingModal({ kind, couriers, onClose, onSaved }) {
       }
     >
       <div className="space-y-4">
+        {stores ? (
+          <label className="block">
+            <span className="text-xs font-medium text-slate-700">For</span>
+            <select
+              value={store}
+              onChange={(e) => setStore(e.target.value)}
+              disabled={saving}
+              className="mt-1 w-full rounded-md border border-surface-border bg-white px-3 py-2 text-sm outline-none focus:border-brand-500"
+            >
+              <option value={HUB_OWNER}>Dispatch Hub</option>
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">
+              {store === HUB_OWNER
+                ? "Kept in the Dispatch Hub only."
+                : "Also shows on this store's own Receivings page."}
+            </span>
+          </label>
+        ) : null}
         <div className="grid gap-4 sm:grid-cols-2">
         <label className="block">
           <span className="text-xs font-medium text-slate-700">Date</span>
@@ -437,37 +468,55 @@ export default function ReceivingsPage() {
   const [counts, setCounts] = useState({});
   const [couriers, setCouriers] = useState([]);
   const [filter, setFilter] = useState("");
+  // The Dispatch Hub only: its stores ([{id, name}] - null outside it), and
+  // the list's store filter ("" every one, "hub" the Hub's own, or an id).
+  const [hubStores, setHubStores] = useState(null);
+  const [storeFilter, setStoreFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [openKind, setOpenKind] = useState(null);
   const [preview, setPreview] = useState(null); // {url, name}
+  // Which load is the latest - an older one answering late (a tab clicked,
+  // then another) must not put its rows back.
+  const latestLoad = useRef(0);
 
-  const load = useCallback(async (kind) => {
+  // quiet: keep the rows on screen while refreshing (after a save); else
+  // the old tab's rows go at once and "Loading…" shows (user, 2026-12-09).
+  const load = useCallback(async (kind, store, { quiet = false } = {}) => {
+    const call = ++latestLoad.current;
+    if (!quiet) setReceivings([]);
     setLoading(true);
     setError("");
     try {
-      const data = await receivingsService.list(kind);
+      const data = await receivingsService.list(kind, store);
+      if (call !== latestLoad.current) return;
       setReceivings(data.receivings || []);
       setCounts(data.counts || {});
       setCouriers(data.couriers || []);
       setGrouped(Boolean(data.grouped));
+      setHubStores(data.hub ? data.stores || [] : null);
     } catch (err) {
+      if (call !== latestLoad.current) return;
       setError(err.message || "Failed to load receivings");
     } finally {
-      setLoading(false);
+      if (call === latestLoad.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    load(filter);
-  }, [filter, load]);
+    load(filter, storeFilter);
+  }, [filter, storeFilter, load]);
 
   function onSaved(receiving) {
     setOpenKind(null);
     const n = receiving.images.length;
-    setNotice(`${receiving.kind_label}${receiving.courier ? ` · ${receiving.courier}` : ""} - ${n} picture${n === 1 ? "" : "s"} saved.`);
-    load(filter);
+    setNotice(
+      `${receiving.kind_label}${receiving.courier ? ` · ${receiving.courier}` : ""}${
+        hubStores && receiving.store ? ` · ${receiving.store}` : ""
+      } - ${n} picture${n === 1 ? "" : "s"} saved.`
+    );
+    load(filter, storeFilter, { quiet: true });
   }
 
   async function onRemove(receiving) {
@@ -490,7 +539,9 @@ export default function ReceivingsPage() {
       <div>
         <h1 className="text-2xl font-semibold text-slate-900">Receivings</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Pictures of what comes in - load sheets at pickup, returned parcels and new stock.
+          {hubStores
+            ? "Pictures of what comes in at the Dispatch Hub and its stores - load sheets at pickup, returned parcels and new stock."
+            : "Pictures of what comes in - load sheets at pickup, returned parcels and new stock."}
         </p>
       </div>
 
@@ -523,7 +574,7 @@ export default function ReceivingsPage() {
       </div>
 
       <div className="mt-6 rounded-lg border border-surface-border bg-white">
-        <div className="flex flex-wrap gap-1 border-b border-surface-border p-2">
+        <div className="flex flex-wrap items-center gap-1 border-b border-surface-border p-2">
           {[{ key: "", label: "All", count: total }, ...KINDS.map((k) => ({ ...k, count: counts[k.key] || 0 }))].map(
             (tab) => (
               <button
@@ -538,6 +589,22 @@ export default function ReceivingsPage() {
               </button>
             )
           )}
+          {hubStores ? (
+            <select
+              value={storeFilter}
+              onChange={(e) => setStoreFilter(e.target.value)}
+              aria-label="Store"
+              className="ml-auto w-full rounded-md border border-surface-border bg-white px-2 py-1.5 text-sm text-slate-700 outline-none focus:border-brand-500 sm:w-56"
+            >
+              <option value="">All stores + Dispatch Hub</option>
+              <option value={HUB_OWNER}>Dispatch Hub only</option>
+              {hubStores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
         </div>
         {loading && !receivings.length ? (
           <p className="px-4 py-8 text-center text-sm text-slate-500">Loading…</p>
@@ -589,7 +656,15 @@ export default function ReceivingsPage() {
       </div>
 
       {openKind ? (
-        <ReceivingModal kind={openKind} couriers={couriers} onClose={() => setOpenKind(null)} onSaved={onSaved} />
+        <ReceivingModal
+          kind={openKind}
+          couriers={couriers}
+          stores={hubStores}
+          // The store the list is filtered to, if any - else the Hub's own.
+          defaultStore={storeFilter || HUB_OWNER}
+          onClose={() => setOpenKind(null)}
+          onSaved={onSaved}
+        />
       ) : null}
 
       {preview ? (

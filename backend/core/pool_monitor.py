@@ -11,9 +11,23 @@ longer showed how it started. Now the log has:
   requests), so it shows what was busy at that moment.
 
 Reads the pool's own counters only - it never takes a connection itself.
-Started by core.apps when settings.DB_POOL_MONITOR is on (fly.toml)."""
+Started by core.apps when settings.DB_POOL_MONITOR is on (fly.toml).
+
+Self-heal (live outage, 2026-12-09 - same as 12-04, fixed both times only by
+a manual restart): when the pool is full with requests waiting, it
+
+- first lets Python free dropped connections (gc.collect) so the
+  lost-connection guard in core.db_backend can count them, then
+- rebuilds the pool (Django's close_pool; the next request opens a fresh
+  one) if lost connections fill those places, or if the pool has stayed
+  full with waiters for DB_POOL_STUCK_SECONDS whatever the cause.
+
+Connections already out keep working; given back, the closed old pool just
+closes them. Requests waiting at that moment fail once (they were timing
+out anyway). DB_POOL_SELF_HEAL=false turns it off."""
 
 import collections
+import gc
 import logging
 import re
 import threading
@@ -78,10 +92,67 @@ def is_trouble(stats):
     return stats.get("requests_waiting", 0) > 0 or full
 
 
+def is_starved(stats):
+    """Every connection out and someone waiting for one."""
+    return (
+        stats.get("pool_size", 0) >= stats.get("pool_max", 1)
+        and stats.get("pool_available", 0) == 0
+        and stats.get("requests_waiting", 0) > 0
+    )
+
+
+def rebuild_pool(reason):
+    """Drop the pool; Django opens a fresh one on the next request."""
+    from django.db import connections
+
+    wrapper = connections["default"]
+    pool = wrapper.pool
+    if pool is None:
+        return
+    logger.error(
+        "db pool SELF-HEAL: rebuilding the pool - %s | %s | threads: %s",
+        reason, gauge_line(pool.get_stats()), _threads_summary(),
+    )
+    wrapper.close_pool()
+
+
+class Healer:
+    """Decides, one check at a time, when the pool needs rebuilding."""
+
+    def __init__(self, stuck_seconds, lost_count):
+        self.stuck_seconds = stuck_seconds
+        self.lost_count = lost_count  # callable: connections lost so far
+        self.starved_since = None
+        self.lost_seen = lost_count()
+
+    def check(self, stats, now):
+        """Return the reason to rebuild now, or None."""
+        if not is_starved(stats):
+            self.starved_since = None
+            return None
+        if self.starved_since is None:
+            self.starved_since = now
+        gc.collect()  # dropped-but-not-yet-freed connections show up as lost
+        lost = self.lost_count() - self.lost_seen
+        if lost > 0:
+            return self._fire(f"{lost} connection(s) were dropped without going back to the pool")
+        if now - self.starved_since >= self.stuck_seconds:
+            return self._fire(f"full with requests waiting for {round(now - self.starved_since)}s")
+        return None
+
+    def _fire(self, reason):
+        self.starved_since = None
+        self.lost_seen = self.lost_count()
+        return reason
+
+
 def _loop():
     from django.conf import settings
 
+    from .db_backend.base import lost_count
+
     interval = max(CHECK_EVERY_SECONDS, settings.DB_POOL_MONITOR_INTERVAL_SECONDS)
+    healer = Healer(settings.DB_POOL_STUCK_SECONDS, lost_count) if settings.DB_POOL_SELF_HEAL else None
     last_summary = time.monotonic()
     while True:
         time.sleep(CHECK_EVERY_SECONDS)
@@ -90,6 +161,11 @@ def _loop():
             if pool is None:
                 logger.info("db pool monitor: no pool configured - stopping")
                 return
+            if healer is not None:
+                reason = healer.check(pool.get_stats(), time.monotonic())
+                if reason:
+                    rebuild_pool(reason)
+                    continue
             now = time.monotonic()
             if now - last_summary >= interval:
                 # pop_stats: the counters start again from zero after this.

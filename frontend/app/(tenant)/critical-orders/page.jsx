@@ -2,7 +2,7 @@
 
 import useOrderNav from "../../../components/orders/useOrderNav";
 import usePageAccess from "../../../lib/usePageAccess";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import Pagination from "../../../components/shared/Pagination";
@@ -54,6 +54,9 @@ export default function CriticalOrdersPage() {
   const [orders, setOrders] = useState(() => arrival?.orders || []);
   const [count, setCount] = useState(() => arrival?.count || 0);
   const [loading, setLoading] = useState(false);
+  // Which loadOrders call is the latest - an older one answering late (a
+  // card clicked, then another) must not put its card's rows back.
+  const latestLoad = useRef(0);
   const [error, setError] = useState("");
   const [detailOrderId, setDetailOrderId] = useState(null);
   // The details panel's previous / next arrows step through this list.
@@ -75,9 +78,11 @@ export default function CriticalOrdersPage() {
   }, []);
 
   const loadOrders = useCallback(async () => {
+    const call = ++latestLoad.current;
     if (!active) {
       setOrders([]);
       setCount(0);
+      setLoading(false);
       return;
     }
     const key = listKey(active, page, pageSize, appliedSearch);
@@ -87,6 +92,11 @@ export default function CriticalOrdersPage() {
       setOrders(cached.orders);
       setCount(cached.count);
     } else {
+      // Not seen yet: the previous card's rows go at once and "Loading…"
+      // shows, so the card and its list always switch together (user,
+      // 2026-12-09 - the old rows used to stay under the new card).
+      setOrders([]);
+      setCount(0);
       setLoading(true);
     }
     setError("");
@@ -98,14 +108,17 @@ export default function CriticalOrdersPage() {
         search: appliedSearch || undefined,
         search_field: appliedSearch ? "all" : undefined,
       });
-      setOrders(data.results || []);
-      setCount(data.count || 0);
+      // Kept for Back / a later click either way - it's this key's answer.
       const memory = recall() || {};
       remember({ ...memory, lists: { ...(memory.lists || {}), [key]: { orders: data.results || [], count: data.count || 0 } } });
+      if (call !== latestLoad.current) return;
+      setOrders(data.results || []);
+      setCount(data.count || 0);
     } catch (err) {
+      if (call !== latestLoad.current) return;
       setError(err.message || "Failed to load orders");
     } finally {
-      setLoading(false);
+      if (call === latestLoad.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, page, pageSize, appliedSearch]);

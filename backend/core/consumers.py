@@ -13,6 +13,7 @@ import secrets
 from urllib.parse import parse_qs, unquote
 
 from asgiref.sync import sync_to_async
+from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
 from . import scan_sessions
@@ -56,7 +57,7 @@ class OrgOrdersConsumer(AsyncJsonWebsocketConsumer):
                 claims = None
             # Same session rule as TenantMiddleware: 12 hours from sign-in,
             # and not logged out.
-            if claims and await sync_to_async(session_problem)(claims):
+            if claims and await database_sync_to_async(session_problem)(claims):
                 claims = None
             if claims:
                 # Never user_metadata - the user can write that themselves.
@@ -66,20 +67,20 @@ class OrgOrdersConsumer(AsyncJsonWebsocketConsumer):
                     if hub:
                         from .dispatch_hub_service import hub_scope_organization_ids
 
-                        organization_ids = await sync_to_async(hub_scope_organization_ids)(hub)
+                        organization_ids = await database_sync_to_async(hub_scope_organization_ids)(hub)
                     else:
-                        organization_id = await sync_to_async(resolve_active_org_id)(
+                        organization_id = await database_sync_to_async(resolve_active_org_id)(
                             unquote(params.get("org", ""))
                         )
                         organization_ids = [organization_id] if organization_id else []
                 else:
                     # Same suspended/removed-org gate as TenantMiddleware.
-                    organization_id = await sync_to_async(resolve_active_org_id)(
+                    organization_id = await database_sync_to_async(resolve_active_org_id)(
                         app_meta.get("organization_id")
                     )
                     # Same Membership gate as TenantMiddleware - a removed
                     # member's still-unexpired token gets no live feed.
-                    if organization_id and not await sync_to_async(_is_member)(
+                    if organization_id and not await database_sync_to_async(_is_member)(
                         organization_id, claims.get("sub")
                     ):
                         organization_id = None
@@ -190,7 +191,7 @@ class ScanSessionConsumer(AsyncJsonWebsocketConsumer):
         session = scan_sessions.read_token(raw_token)
         if session is None:
             # Logged with its reason (old QR code, altered token, ...).
-            await sync_to_async(scan_sessions.phone_session_check)(raw_token)
+            await database_sync_to_async(scan_sessions.phone_session_check)(raw_token)
             # Accept first: a handshake refused outright reaches the browser
             # as a generic 1006, which looks like a network drop and gets
             # retried forever. The client needs to see 4401 to know to stop.
@@ -199,7 +200,7 @@ class ScanSessionConsumer(AsyncJsonWebsocketConsumer):
             return
 
         self.session_id, self.role, from_qr = session
-        if await sync_to_async(scan_sessions.is_ended)(self.session_id):
+        if await database_sync_to_async(scan_sessions.is_ended)(self.session_id):
             # Its cross was pressed - same refusal as a bad token.
             logger.warning("scan session socket refused: reason=ended session=%s role=%s",
                            str(self.session_id)[:8], self.role)
@@ -267,7 +268,7 @@ class ScanSessionConsumer(AsyncJsonWebsocketConsumer):
         elif self.is_phone and kind == "end":
             # Ended for good before anyone hears of it - from here on this
             # session's tokens open no socket and call no API.
-            await sync_to_async(scan_sessions.end_session)(self.session_id)
+            await database_sync_to_async(scan_sessions.end_session)(self.session_id)
             frame = {"type": "phone_ended", "peer": self.peer_id}
         elif self.is_phone and kind == "done":
             entry = _entry(content.get("entry"))

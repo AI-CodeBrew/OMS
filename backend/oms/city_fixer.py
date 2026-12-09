@@ -719,7 +719,9 @@ def fix_by_hand(order, city, *, actor_user_id=None, cities=None, learned=None):
         raise ValueError("Only orders in Awaiting Confirmation can be changed")
     listed = cities.listed(city)
     if not listed:
-        raise ValueError(f"{city!r} isn't on the couriers' city list")
+        from .error_labels import CITY_ISSUE
+
+        raise ValueError(CITY_ISSUE)
     old = order.city
     if listed == old and order.city_fix != "check":
         return order

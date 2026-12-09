@@ -39,11 +39,18 @@ primary_region = "sin"
   # see the Dockerfile) - the poller queries a table that migration
   # creates.
   BARQRAFTAR_AUTO_POLL = "true"
+  # Every 8 hours, 3 rounds a day (user, 2026-12-07) - BarqRaftar's webhook
+  # brings status changes in as they happen; this round is only the backup
+  # for a missed one. A restart/deploy runs one round straight away.
+  BARQRAFTAR_AUTO_POLL_INTERVAL_SECONDS = "28800"
   # PostEx's poller (integrations/postex/poller.py) - the backup behind
   # PostEx's status webhook. Same NOTE as above: apply migrations
   # 0020_postex and 0021_postex_webhook to production before deploying with
   # this on (until then each cycle just logs a missing-table error).
   POSTEX_AUTO_POLL = "true"
+  # Every 8 hours, 3 rounds a day (user, 2026-12-07) - same as BarqRaftar
+  # above: the webhook is the live path, this is the backup.
+  POSTEX_AUTO_POLL_INTERVAL_SECONDS = "28800"
   # Leopards' poller (integrations/leopards/poller.py). Leopards' Push API
   # webhook only reports delivery movement (pickup, out for delivery,
   # delivered, return) - not a cancel made on their portal - so this is what
@@ -51,7 +58,10 @@ primary_region = "sin"
   # Migration 0026_leopards must be applied to production (it is) - the
   # poller queries those tables.
   LEOPARDS_AUTO_POLL = "true"
-  LEOPARDS_AUTO_POLL_INTERVAL_SECONDS = "300"
+  # Every 30 minutes (user, 2026-12-07; was 5 minutes). Leopards' webhook has
+  # never been registered (0 events), so this poll is how Leopards statuses
+  # reach OMS - up to 30 minutes after the change on Leopards' side.
+  LEOPARDS_AUTO_POLL_INTERVAL_SECONDS = "1800"
   # Smartlane's LIVE Business API root. Deliberately without the business
   # code (bs178998760511) - the client appends /{business_code} itself, taken
   # from SmartlaneBusinessConfig. Local dev keeps the TEST default in

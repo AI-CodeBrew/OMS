@@ -43,6 +43,7 @@ from integrations.services import InventorySyncError, create_order_on_shopify
 from wms.services import InsufficientStock
 
 from . import csv_report, customers, importers, order_importer, services
+from .error_labels import CITY_ISSUE
 from .scan_codes import scanned_code
 from .order_filters import apply_field_filters as _apply_field_filters
 from .models import (
@@ -1975,12 +1976,10 @@ class OrderViewSet(viewsets.ModelViewSet):
                     results += self._courier_batch_action(request, "push_to_barqraftar", barqraftar_ids, params)
                 if postex_ids:
                     results += self._courier_batch_action(request, "push_to_postex", postex_ids, params)
+                # Just "City Issue" (oms.error_labels, user 2026-12-09); the
+                # order still gets its No City Matched tag.
                 results += [
-                    {
-                        "order_id": str(oid), "success": False,
-                        "error": "No City Matched - the city isn't spelled as on BarqRaftar's or PostEx's "
-                        "city list. Fix it and Auto Book again.",
-                    }
+                    {"order_id": str(oid), "success": False, "error": CITY_ISSUE}
                     for oid in unmatched_ids
                 ]
             elif action_name in ("push_to_postex", "push_to_postex_oms"):

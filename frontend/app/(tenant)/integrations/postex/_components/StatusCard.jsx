@@ -274,7 +274,7 @@ export default function StatusCard({ status, onChanged, onDisconnect, onError, o
           </div>
         ) : null}
         <p className="mt-2 text-xs text-slate-500">
-          Statuses also arrive instantly through the webhook below, and are checked with PostEx every few minutes
+          Statuses also arrive instantly through the webhook below, and are checked with PostEx every 8 hours
           as a backup. Use this button to pull them right now.
         </p>
       </div>

@@ -35,6 +35,7 @@ from django.utils import timezone
 
 from core.context import audit_source, tenant_context
 from core.events import publish_event
+from oms.error_labels import ADDRESS_ISSUE, CITY_ISSUE, NUMBER_ISSUE, short_label
 from core.platform_service import (
     is_platform_organization,
     platform_organization_id,
@@ -609,13 +610,10 @@ def _build_packet(order, connection, city, reference, shipper):
     account: "self"), or store_shipper()'s dict for FynkTech's account."""
     phone = _normalize_phone(order.customer_phone) or _normalize_phone(order.secondary_phone)
     if not phone:
-        raise LeopardsBookingError(
-            f"Order {order.order_number}: customer phone {order.customer_phone!r} "
-            "isn't a valid Pakistani mobile number - fix it before booking."
-        )
+        raise LeopardsBookingError(NUMBER_ISSUE)
     address = " ".join(p for p in [order.address_line1, order.address_line2] if p).strip()
     if not address:
-        raise LeopardsBookingError(f"Order {order.order_number} has no shipping address.")
+        raise LeopardsBookingError(ADDRESS_ISSUE)
     second = _normalize_phone(order.secondary_phone)
 
     if shipper is None:
@@ -750,13 +748,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
         if city is None:
             # Left in Awaiting Assigning (same choice as PostEx) - add an
             # alias on the Cities tab, or book it with another courier.
-            results.append({
-                **base, "success": False,
-                "error": (
-                    f"Leopards doesn't recognise the city {order.city!r} - order left in Awaiting "
-                    "Assigning. Add a city alias on the Leopards Cities tab, or book it with another courier."
-                ),
-            })
+            results.append({**base, "success": False, "error": CITY_ISSUE})
             continue
 
         shortages = wms_services.check_order_stock(order)
@@ -778,7 +770,8 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
         try:
             answer = client.book_packet(connection, packet)
         except LeopardsAPIError as exc:
-            results.append({**base, "success": False, "error": f"Leopards booking failed: {exc}"})
+            error = short_label(str(exc), order_number=order.order_number) or f"Leopards booking failed: {exc}"
+            results.append({**base, "success": False, "error": error})
             continue
 
         tracking_number = str(answer.get("track_number") or "").strip()

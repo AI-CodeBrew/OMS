@@ -10,6 +10,8 @@ import re
 from contextlib import contextmanager
 from decimal import Decimal
 
+from .error_labels import ADDRESS_ISSUE, CITY_ISSUE, NUMBER_ISSUE
+
 PHONE_DIGITS = 11
 # Whether an order's city must be on the super admin's city list (Cities
 # page, filled from PostEx's and BarqRaftar's own city lists) to be
@@ -76,20 +78,21 @@ def city_key(name):
 def city_problem(city):
     """Why `city` can't be Approved - None when it's on the city list
     (or the check is off). Spelling must match a courier's own; case,
-    extra spaces and dots don't matter (see city_key)."""
+    extra spaces and dots don't matter (see city_key). A blank or unknown
+    city is just "City Issue" (error_labels, user 2026-12-09)."""
     from .models import City
 
     if not CHECK_CITY:
         return None
     city = (city or "").strip()
     if not city:
-        return "City is missing"
+        return CITY_ISSUE
     memo = _batch.get()
     if memo is None:
         if not City.objects.exists():
             return "The city list is empty - add the couriers' cities first"
         if not City.objects.filter(name_key=city_key(city)).exists():
-            return f"City {city!r} isn't in the couriers' city list"
+            return CITY_ISSUE
         return None
 
     key = city_key(city)
@@ -108,7 +111,7 @@ def city_problem(city):
         memo["any_city"] = City.objects.exists()
     if not memo["any_city"]:
         return "The city list is empty - add the couriers' cities first"
-    return f"City {city!r} isn't in the couriers' city list"
+    return CITY_ISSUE
 
 
 def approval_problems(order, *, include_city=True):
@@ -119,17 +122,17 @@ def approval_problems(order, *, include_city=True):
     if not (order.customer_name or "").strip():
         problems.append("Customer name is missing")
 
+    # A blank or wrong-length phone, and a blank address, are just
+    # "Number Issue" / "Address Issue" (error_labels, user 2026-12-09).
     phone = normalize_phone(order.customer_phone)
-    if not phone:
-        problems.append("Phone number is missing")
-    elif len(phone) != PHONE_DIGITS:
-        problems.append(f"Phone must be {PHONE_DIGITS} digits ({order.customer_phone!r} has {len(phone)})")
+    if not phone or len(phone) != PHONE_DIGITS:
+        problems.append(NUMBER_ISSUE)
 
     address = (order.address_line1 or "").strip()
     # Any address will do - no minimum length (removed at the user's
     # request); it just can't be blank.
     if not address:
-        problems.append("Address is missing")
+        problems.append(ADDRESS_ISSUE)
 
     if include_city:
         problem = city_problem(order.city)

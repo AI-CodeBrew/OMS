@@ -10,6 +10,7 @@ const HUB_LANDING = [
   ["oms.dashboard", "/dashboard"],
   ["oms.orders", "/orders"],
   ["oms.critical_orders", "/critical-orders"],
+  ["oms.receivings", "/receivings"],
   ["wms.returns_desk", "/returns"],
   ["reports", "/reports"],
   ["batch", "/batch"],

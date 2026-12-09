@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from core.context import audit_source, tenant_context
 from core.events import publish_event
+from oms.error_labels import ADDRESS_ISSUE, CITY_ISSUE, NUMBER_ISSUE, short_label
 from core.platform_service import (
     is_platform_organization,
     platform_organization_id,
@@ -415,13 +416,10 @@ def _next_reference_id(order):
 def _build_order_payload(order, connection, city, reference_id, from_city_id):
     phone = _normalize_phone(order.customer_phone)
     if not phone:
-        raise BarqRaftarBookingError(
-            f"Order {order.order_number}: customer phone {order.customer_phone!r} "
-            "isn't a valid Pakistani number - fix it before booking."
-        )
+        raise BarqRaftarBookingError(NUMBER_ISSUE)
     address = " ".join(p for p in [order.address_line1, order.address_line2] if p).strip()
     if not address:
-        raise BarqRaftarBookingError(f"Order {order.order_number} has no shipping address.")
+        raise BarqRaftarBookingError(ADDRESS_ISSUE)
 
     cod_amount = _cod_amount(order)
     line_items = [
@@ -558,13 +556,9 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
             # usually means "book this one with another courier" (e.g.
             # Smartlane), not a typo to fix - moving it to City Issue would
             # just add a resolve step before it could be booked elsewhere.
-            served = ", ".join(c["name"] for c in (connection.cities_cache or []))
             results.append({
                 "order_id": str(order_id), "order_number": order.order_number, "success": False,
-                "error": (
-                    f"BarqRaftar doesn't deliver to {order.city!r} - order left in Awaiting "
-                    f"Assigning, book it with another courier. BarqRaftar cities: {served}."
-                ),
+                "error": CITY_ISSUE,
             })
             continue
 
@@ -621,10 +615,16 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
                 pickup_address_id=pickup_address_id,
             )
         except BarqRaftarAPIError as exc:
+            # Shortened only for a one-order chunk: with several, the refusal
+            # may be about just one of them, so the rest mustn't read "City
+            # Issue" for a city that's fine.
+            error = (
+                len(chunk) == 1 and short_label(str(exc), order_number=chunk[0]["order"].order_number)
+            ) or f"BarqRaftar booking failed: {exc}"
             for b in chunk:
                 results.append({
                     "order_id": b["order_id"], "order_number": b["order"].order_number,
-                    "success": False, "error": f"BarqRaftar booking failed: {exc}",
+                    "success": False, "error": error,
                 })
             continue
 
@@ -657,7 +657,10 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
                     # Assigning status check above.)
                     pass
                 else:
-                    error_message = message or "BarqRaftar rejected this order."
+                    error_message = (
+                        short_label(message, order_number=b["order"].order_number)
+                        or message or "BarqRaftar rejected this order."
+                    )
 
             if via_platform and not tracking_number and not error_message:
                 # FynkTech's account holds many stores' orders and two of them
