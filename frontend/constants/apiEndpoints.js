@@ -146,7 +146,6 @@ export const API_ENDPOINTS = {
     stockExport: "/api/wms/stock/export/",
     stockImport: "/api/wms/stock/import/",
     stockReport: (id) => `/api/wms/stock/${id}/report/`,
-    stockAdjust: (id) => `/api/wms/stock/${id}/adjust/`,
     stockImportSkus: "/api/wms/stock/import-skus/",
     stockSyncShopify: "/api/wms/stock/sync-shopify/",
     stockShopifyPending: "/api/wms/stock/shopify-pending/",

@@ -300,14 +300,6 @@ class WmsService {
     });
   }
 
-  // delta and/or product_name - omit either to leave it unchanged.
-  async adjustStock(id, { delta, note = "", product_name } = {}) {
-    return request(`${apiConfig.baseUrl}${API_ENDPOINTS.wms.stockAdjust(id)}`, {
-      method: "POST",
-      body: JSON.stringify({ delta, note, product_name }),
-    });
-  }
-
   // Push to Shopify: the confirmation summary, then the confirmed
   // changes sent back in small batches (each row's `expected` values).
   async shopifyPendingChanges() {

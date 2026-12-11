@@ -11,7 +11,7 @@ import InventoryItemDetailModal from "../../../../components/wms/InventoryItemDe
 // The super admin's Inventory: one row per SKU over every store - each
 // number the sum of all stores holding it. Clicking a SKU opens a
 // popup with its store rows (same columns, per store and warehouse). Read
-// only - stock is adjusted from the store's own Inventory page.
+// only - stock comes in by receiving the store's purchase orders.
 
 const ACTIVITY_CARDS = [
   { value: "", key: "total", label: "Total SKUs" },

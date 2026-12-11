@@ -741,62 +741,13 @@ class StockItemViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"])
     def adjust(self, request, pk=None):
-        """Stock delta and/or a product rename from the Adjust popup - at
-        least one is required. Both are saved together or not at all."""
-        stock_item = self.get_object()
-
-        raw_delta = request.data.get("delta")
-        delta = None
-        if raw_delta not in (None, ""):
-            try:
-                delta = int(raw_delta)
-            except (TypeError, ValueError):
-                return Response(
-                    {"detail": "delta must be a whole number"}, status=status.HTTP_400_BAD_REQUEST
-                )
-            if delta == 0:
-                return Response({"detail": "delta cannot be zero"}, status=status.HTTP_400_BAD_REQUEST)
-
-        product_name = request.data.get("product_name")
-        if product_name is not None:
-            product_name = str(product_name).strip()
-            if not product_name:
-                return Response(
-                    {"detail": "Product name cannot be blank"}, status=status.HTTP_400_BAD_REQUEST
-                )
-            if len(product_name) > 255:
-                return Response(
-                    {"detail": "Product name is too long (255 characters max)"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if product_name == stock_item.product_name:
-                product_name = None
-
-        if delta is None and product_name is None:
-            return Response(
-                {"detail": "Enter a quantity or change the product name"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        with transaction.atomic():
-            if product_name is not None:
-                services.rename_stock_item(
-                    organization_id=request.organization_id,
-                    stock_item=stock_item,
-                    product_name=product_name,
-                    actor_user_id=request.user_id,
-                )
-                stock_item.refresh_from_db()
-            if delta is not None:
-                services.adjust_stock(
-                    organization_id=request.organization_id,
-                    stock_item=stock_item,
-                    delta=delta,
-                    actor_user_id=request.user_id,
-                    note=(request.data.get("note") or "")[:255],
-                )
-        stock_item.refresh_from_db()
-        return Response(self.get_serializer(stock_item).data)
+        """The Inventory page's edit popup (add / remove stock, rename) is gone
+        (user, 2026-12-11): stock comes in only by receiving a purchase order.
+        Kept as a refusal so a page still open from before says why."""
+        return Response(
+            {"detail": "Stock can't be added, removed or renamed here any more - add a purchase order and receive it."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
 
 
 class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):

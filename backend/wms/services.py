@@ -564,7 +564,9 @@ def _queue_shopify_delta(stock_item, delta, *, order_store=None):
 
 @transaction.atomic
 def adjust_stock(*, organization_id, stock_item, delta, actor_user_id=None, note=""):
-    """Manual correction (stock count, damage, receiving new inventory).
+    """A stock correction from the Inventory Import (wms.inventory_io) - the
+    page's own edit popup is gone (user, 2026-12-11: stock comes in by
+    receiving a purchase order).
 
     For a Shopify-linked row the delta is also queued for "Push to
     Shopify" - added with F() so it can't race a push that's clearing the
@@ -602,59 +604,6 @@ def adjust_stock(*, organization_id, stock_item, delta, actor_user_id=None, note
     except Exception:
         pass
     return movement
-
-
-@transaction.atomic
-def rename_stock_item(*, organization_id, stock_item, product_name, actor_user_id=None):
-    """Edits the product name from the Adjust popup. For a Shopify-linked
-    row the rename is queued for "Push to Shopify", remembering the name it
-    replaces for the confirmation summary; renaming back to that original
-    name cancels the pending rename instead of pushing a no-op."""
-    item = StockItem.all_objects.select_for_update().get(
-        pk=stock_item.pk, organization_id=stock_org_id(organization_id)
-    )
-    old_name = item.product_name
-    if product_name == old_name:
-        return item
-
-    item.product_name = product_name
-    update_fields = ["product_name", "updated_at"]
-    if _grouped(item.organization_id):
-        # Every store's Shopify gets the new name.
-        for link in StockShopifyLink.all_objects.select_for_update().filter(stock_item=item):
-            if not link.pending_shopify_name:
-                link.previous_shopify_name = old_name
-            if product_name == link.previous_shopify_name:
-                link.pending_shopify_name = link.previous_shopify_name = ""
-            else:
-                link.pending_shopify_name = product_name
-            link.save(update_fields=["pending_shopify_name", "previous_shopify_name", "updated_at"])
-    elif item.shopify_inventory_item_id:
-        if not item.pending_shopify_name:
-            item.previous_shopify_name = old_name
-        if product_name == item.previous_shopify_name:
-            item.pending_shopify_name = ""
-            item.previous_shopify_name = ""
-        else:
-            item.pending_shopify_name = product_name
-        update_fields += ["pending_shopify_name", "previous_shopify_name"]
-    item.save(update_fields=update_fields)
-
-    try:
-        from core.rbac import write_audit_log
-
-        write_audit_log(
-            organization_id=organization_id,
-            action="wms.stock_rename",
-            summary=f"Renamed {item.sku or item.id}: {old_name!r} -> {product_name!r}",
-            actor_user_id=actor_user_id,
-            entity_type="stock_item",
-            entity_id=str(item.id),
-            metadata={"sku": item.sku, "from": old_name, "to": product_name},
-        )
-    except Exception:
-        pass
-    return item
 
 
 # --------------------------------------------------------- Purchase orders --

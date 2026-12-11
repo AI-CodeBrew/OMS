@@ -8,7 +8,6 @@ import { onViewCacheClear, viewCacheScope } from "../../../../lib/viewCache";
 import Button from "../../../../components/shared/Button";
 import SearchBox from "../../../../components/shared/SearchBox";
 import Pagination from "../../../../components/shared/Pagination";
-import StockAdjustModal from "../../../../components/wms/StockAdjustModal";
 import WarehouseSetupCard from "../../../../components/wms/WarehouseSetupCard";
 import ShopifyPushModal from "../../../../components/wms/ShopifyPushModal";
 import InventoryItemDetailModal from "../../../../components/wms/InventoryItemDetailModal";
@@ -160,7 +159,6 @@ export default function WmsPage() {
   const [skuTab, setSkuTab] = useState("with");
   const [loading, setLoading] = useState(() => !table);
   const [error, setError] = useState("");
-  const [adjusting, setAdjusting] = useState(null);
   const [viewing, setViewing] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState("");
@@ -293,8 +291,8 @@ export default function WmsPage() {
     [show]
   );
 
-  // After a change here (stock adjusted, imported, pushed, synced): every
-  // cached tab is out of date.
+  // After a change here (imported, pushed, synced): every cached tab is out
+  // of date.
   const reload = useCallback(async () => {
     inventoryCache.clear();
     loadPushCount();
@@ -383,7 +381,7 @@ export default function WmsPage() {
       <div className="flex flex-wrap items-center gap-2">
         <h1
           className="mr-2 text-2xl font-semibold text-slate-900"
-          title="Click a row to adjust its stock, or the eye for its details and report."
+          title="Stock comes in by receiving a purchase order. Click the eye for a product's details and report."
         >
           Inventory
         </h1>
@@ -550,20 +548,13 @@ export default function WmsPage() {
                     </td>
                   </tr>
                 ) : (
+                  // No edit popup on a row (user, 2026-12-11): stock is added
+                  // only by receiving a purchase order - never added, removed
+                  // or renamed by hand here.
                   stock.map((item) => (
                     <tr
                       key={item.id}
-                      role={canWrite ? "button" : undefined}
-                      tabIndex={canWrite ? 0 : undefined}
-                      title={canWrite ? "Click to adjust stock" : undefined}
-                      onClick={() => canWrite && setAdjusting(item)}
-                      onKeyDown={(e) => {
-                        if (canWrite && (e.key === "Enter" || e.key === " ")) {
-                          e.preventDefault();
-                          setAdjusting(item);
-                        }
-                      }}
-                      className="cursor-pointer border-b border-surface-border last:border-0 hover:bg-surface focus:outline-none focus-visible:bg-surface"
+                      className="border-b border-surface-border last:border-0 hover:bg-surface"
                     >
                       <td className="whitespace-nowrap px-3 py-1.5 font-medium text-slate-800">
                         {item.sku || "—"}
@@ -602,11 +593,7 @@ export default function WmsPage() {
                       <td className="px-2 py-1 text-right">
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setViewing(item);
-                          }}
-                          onKeyDown={(e) => e.stopPropagation()}
+                          onClick={() => setViewing(item)}
                           aria-label={`Details for ${item.sku || item.product_name}`}
                           title="Details and report"
                           className="rounded p-1 text-slate-500 hover:bg-white hover:text-brand-700"
@@ -635,14 +622,6 @@ export default function WmsPage() {
         </>
       )}
 
-      <StockAdjustModal
-        item={adjusting}
-        onClose={() => setAdjusting(null)}
-        onAdjusted={async () => {
-          setAdjusting(null);
-          await reload();
-        }}
-      />
       <ShopifyPushModal
         open={pushOpen}
         onClose={() => setPushOpen(false)}
