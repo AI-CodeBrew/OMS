@@ -11,9 +11,10 @@ import Button from "../shared/Button";
 // (backend: wms.services.restock_from_return).
 //
 // `request` is { orderNumber, lines: [{key, sku, product_name, quantity}] }
-// from the return lookup; null keeps the modal closed. Also the paired phone's
-// count (app/scan/page.jsx), which shows `error` here as it has no page behind.
-export default function ReturnBreakdownModal({ request, onConfirm, onClose, error }) {
+// from the return lookup; null keeps the modal closed. Also the phone
+// scanner's count (PhoneScanner), which shows `error` here as it has no page
+// behind, and lifts it above its full-screen camera (layerClassName).
+export default function ReturnBreakdownModal({ request, onConfirm, onClose, error, layerClassName }) {
   const [counts, setCounts] = useState({});
   const [saving, setSaving] = useState(false);
 
@@ -60,7 +61,7 @@ export default function ReturnBreakdownModal({ request, onConfirm, onClose, erro
     "w-full rounded-md border border-surface-border px-2 py-1.5 text-right text-sm tabular-nums outline-none focus:border-brand-500";
 
   return (
-    <Modal open title={`Receive return ${request.orderNumber}`} onClose={onClose}>
+    <Modal open title={`Receive return ${request.orderNumber}`} onClose={onClose} layerClassName={layerClassName}>
       <p className="mb-3 text-sm text-slate-500">
         Every unit starts as Good. Enter any damaged or lost/missing units - only good units go back into stock.
       </p>

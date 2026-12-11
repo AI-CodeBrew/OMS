@@ -239,15 +239,32 @@ function applyPatchToList(list, freshOrder, view) {
   return { list, delta: 0 };
 }
 
+// How many order numbers each kind of failure lists before "+N more".
+const FAILURE_NUMBERS_SHOWN = 5;
+
 // The bulk-action endpoint reports per-order outcomes with HTTP 200, so
-// rejections have to be pulled out of the body and shown explicitly.
-function describeFailures(failed) {
-  const shown = failed
-    .slice(0, 3)
-    .map((r) => `${r.order_number || r.order_id}: ${r.error || "failed"}`)
-    .join("; ");
-  const rest = failed.length > 3 ? ` (+${failed.length - 3} more)` : "";
-  return `${failed.length} order${failed.length === 1 ? "" : "s"} could not be updated - ${shown}${rest}`;
+// rejections have to be pulled out of the body and shown explicitly - short,
+// grouped by what went wrong: "City Issue: #1403, #1406" (user, 2026-12-11:
+// a small red line, not a long one). numberFor(id) names an order the answer
+// gives only by its id (Auto Book's unmatched cities) - never the raw id.
+function describeFailures(failed, numberFor = () => "") {
+  const groups = new Map();
+  failed.forEach((r) => {
+    const label = r.error || "Failed";
+    const group = groups.get(label) || { numbers: [], unnamed: 0 };
+    const number = r.order_number || numberFor(r.order_id);
+    if (number) group.numbers.push(number);
+    else group.unnamed += 1;
+    groups.set(label, group);
+  });
+  return Array.from(groups, ([label, { numbers, unnamed }]) => {
+    const shown = numbers.slice(0, FAILURE_NUMBERS_SHOWN);
+    const more = numbers.length - shown.length + unnamed;
+    const parts = [];
+    if (shown.length) parts.push(shown.join(", "));
+    if (more) parts.push(shown.length ? `+${more} more` : `${more} order${more === 1 ? "" : "s"}`);
+    return `${label}: ${parts.join(" ")}`;
+  }).join(" · ");
 }
 
 // A booking's batches (one per store) - "" when it made none.
@@ -735,6 +752,10 @@ export default function OrdersPage() {
       .map((id) => seenOrders.current.get(id))
       .filter(Boolean);
   }, [orders, selectedIds]);
+  // An order's number from the rows seen here - for a failure the server
+  // names only by id (see describeFailures).
+  const orderNumberFor = (id) =>
+    (seenOrders.current.get(id) || orders.find((o) => o.id === id))?.order_number || "";
 
   const barqraftarConnected = useBarqRaftarStatusStore((s) => s.connected);
   const barqraftarOmsConnected = useBarqRaftarStatusStore((s) => s.omsConnected);
@@ -1164,7 +1185,7 @@ export default function OrdersPage() {
 
       // After reloadAfterChange(), which clears the error banner on the way in.
       await reloadAfterChange();
-      if (failed.length > 0) setError(describeFailures(failed));
+      if (failed.length > 0) setError(describeFailures(failed, orderNumberFor));
       setNotice(describeBatches(data?.batches));
     } catch (err) {
       setError(err.message || "Action failed");
@@ -1187,7 +1208,7 @@ export default function OrdersPage() {
       });
       const failed = (data?.results || []).filter((r) => !r.success);
       await reloadAfterChange();
-      if (failed.length > 0) setError(describeFailures(failed));
+      if (failed.length > 0) setError(describeFailures(failed, orderNumberFor));
       setNotice(describeBatches(data?.batches));
     } catch (err) {
       setError(err.message || "Action failed");
@@ -1209,7 +1230,7 @@ export default function OrdersPage() {
       });
       const failed = (data?.results || []).filter((r) => !r.success);
       await reloadAfterChange();
-      if (failed.length > 0) setError(describeFailures(failed));
+      if (failed.length > 0) setError(describeFailures(failed, orderNumberFor));
     } catch (err) {
       setError(err.message || "Action failed");
     } finally {
@@ -1302,7 +1323,24 @@ export default function OrdersPage() {
       </div>
 
       {error ? (
-        <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
+        // Small, only as wide as its words (user, 2026-12-11) - not a
+        // full-width red bar.
+        <div className="mt-3 flex">
+          <p
+            role="alert"
+            className="inline-flex max-w-full items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700"
+          >
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError("")}
+              className="shrink-0 text-red-400 hover:text-red-700"
+              aria-label="Dismiss"
+            >
+              ✕
+            </button>
+          </p>
+        </div>
       ) : null}
       {notice ? (
         <p className="mt-4 flex items-center justify-between gap-3 rounded-md bg-green-50 px-3 py-2 text-sm text-green-700">

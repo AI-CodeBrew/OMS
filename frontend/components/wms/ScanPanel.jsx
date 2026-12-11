@@ -1,8 +1,18 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Button from "../shared/Button";
-import { CameraViewport, CheckIcon, CloseIcon, CrossIcon, useBarcodeCamera, useBeeper } from "./barcodeCamera";
+import {
+  CheckIcon,
+  CrossIcon,
+  isTouchDevice,
+  MUTE_STORAGE_KEY,
+  preloadBarcodeCamera,
+  primeBeeper,
+  readScanMuted,
+  useBeeper,
+} from "./barcodeCamera";
+import CameraScanner from "./CameraScanner";
 import PhoneScanPairing from "./PhoneScanPairing";
 import { describeScanOutcome, SCAN_DESKS } from "../../lib/scanDesks";
 import {
@@ -18,20 +28,13 @@ import {
 // a person types an order of magnitude slower. Used only to label an entry
 // as scanned vs typed - it never blocks a submit.
 const SCANNER_KEY_INTERVAL_MS = 50;
-// Guns commonly double-fire the same code, and a phone camera re-decodes
-// the same barcode on every frame it's held in view - both look like the
-// same code arriving over and over. Re-reading it this soon is treated as
-// the same parcel and ignored, rather than reported as an "already
-// received" failure the operator has to interpret.
+// Guns commonly double-fire the same code, and a paired phone can send the
+// same parcel twice - both look like the same code arriving over and over.
+// Re-reading it this soon is treated as the same parcel and ignored, rather
+// than reported as an "already received" failure the operator has to
+// interpret.
 const DUPLICATE_WINDOW_MS = 2000;
 const MIN_CODE_LENGTH = 3;
-const MUTE_STORAGE_KEY = "oms.scanPanel.muted";
-
-// A touch-first device is the phone itself, so Scan opens its camera directly;
-// anything with a mouse gets the QR code that hands scanning to a phone.
-function isTouchDevice() {
-  return Boolean(window.matchMedia?.("(pointer: coarse)").matches);
-}
 
 function SoundIcon({ muted }) {
   return (
@@ -69,10 +72,19 @@ function CameraIcon() {
  * number (what's actually printed as a barcode on a parcel's courier
  * label) - see fieldLabel below.
  *
- * Every way in lands on submit() below - a barcode gun's keystrokes, this
- * device's camera, or a paired phone's camera - so the flow after it is the
- * same for all of them. deskId names its entry in lib/scanDesks.js, which is
- * what a paired phone keeps scanning for once this panel is closed.
+ * Three ways in: a barcode gun's keystrokes or typing (submit() below), a
+ * phone paired by the QR code Scan shows on a laptop (lib/phoneScanSession.js
+ * - it keeps scanning for deskId once this panel is closed), and this
+ * device's own camera - Scan on a phone, "Use this device's camera" on a
+ * laptop - which opens the full-screen phone scanner (CameraScanner), the
+ * same screen and flow as the paired phone's (user, 2026-12-11).
+ *
+ * onAfterSuccess: after a scan here changed something - each one from the
+ * gun or typing, and once when the camera screen closes (not after every
+ * parcel, which would only slow the phone while it scans). A desk whose
+ * parcels are counted (phoneCount - Returns) changes nothing on its scan
+ * here, only on the count: there it follows the camera's receives, and the
+ * page hears of a paired phone's itself (usePhoneScanStore.returnRecordedAt).
  */
 export default function ScanPanel({
   deskId,
@@ -84,12 +96,17 @@ export default function ScanPanel({
   renderSuccess,
   onAfterSuccess,
   decision,
+  phoneCount,
   autoFocusInput = false,
 }) {
-  // The camera only ever opens from an explicit tap on the Scan button
-  // below - never on mount/default, so landing on the page doesn't throw
-  // an unexpected camera-permission prompt at anyone.
-  const [scannerOpen, setScannerOpen] = useState(false);
+  // This device's camera (CameraScanner) only ever opens from an explicit tap
+  // on Scan below - never on mount/default, so landing on the page doesn't
+  // throw an unexpected camera-permission prompt at anyone.
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const cameraOpenRef = useRef(false);
+  // Something succeeded on the camera screen since it opened - the page's
+  // lists catch up when it closes.
+  const cameraChangedRef = useRef(false);
   // Scan on a laptop: the QR code and phone connection instead of the camera.
   const [pairingOpen, setPairingOpen] = useState(false);
   const [value, setValue] = useState("");
@@ -107,19 +124,7 @@ export default function ScanPanel({
   const inputRef = useRef(null);
   const keyTimesRef = useRef([]);
   const lastSubmitRef = useRef({ code: "", at: 0 });
-  // Colons stripped - safe for both getElementById and any internal
-  // querySelector the camera library might use, React's default useId()
-  // format includes them.
-  const cameraElementId = `scan-camera-${useId().replace(/:/g, "")}`;
   const beep = useBeeper(muted);
-
-  // Camera detections have no keystrokes to time - they're always a real
-  // scan, never "typed".
-  const camera = useBarcodeCamera({
-    open: scannerOpen,
-    elementId: cameraElementId,
-    onDecode: (decodedText) => submit(decodedText, { forceScanned: true }),
-  });
 
   const phone = usePhoneScanStore();
   const phoneHasPaired = ["paired", "away", "reconnecting"].includes(phone.status);
@@ -139,11 +144,10 @@ export default function ScanPanel({
   );
 
   useEffect(() => {
-    try {
-      setMuted(window.localStorage.getItem(MUTE_STORAGE_KEY) === "1");
-    } catch {
-      // Private mode / blocked storage - default to sound on.
-    }
+    setMuted(readScanMuted());
+    // On a phone, Scan opens the camera - its library starts loading with the
+    // page, so the camera opens without that wait.
+    if (isTouchDevice()) preloadBarcodeCamera();
   }, []);
 
   function toggleMuted() {
@@ -170,10 +174,8 @@ export default function ScanPanel({
   async function submit(raw, { forceScanned } = {}) {
     // The current parcel's decision must be resolved before the next one
     // can be scanned - otherwise a Good/Bad click could land on the wrong
-    // parcel. The busy guard matters here specifically for the camera,
-    // which keeps decoding frames continuously - without it, holding a
-    // barcode in view a moment too long would fire a second submit while
-    // the first is still in flight.
+    // parcel. The busy guard also keeps a second code (a paired phone's,
+    // a gun's double fire) from going out while the first is in flight.
     if (pendingDecision || busy) return { ignored: "busy" };
 
     const code = (raw || "").trim();
@@ -215,7 +217,8 @@ export default function ScanPanel({
       setResult(entry);
       setLog((prev) => [entry, ...prev].slice(0, 12));
       beep(entry.success ? "success" : "error");
-      if (entry.success) await onAfterSuccess?.();
+      // A counted desk's scan only found the parcel - its count records it.
+      if (entry.success && !phoneCount) await onAfterSuccess?.();
       return entry;
     } catch (err) {
       const entry = {
@@ -256,13 +259,59 @@ export default function ScanPanel({
   }
 
   // A result the phone got without going through submit() - see claimPhoneDesk.
-  // Refreshes the page's lists on a success, as a scan made here does.
+  // Refreshes the page's lists on a success, as a scan made here does - except
+  // a counted desk's, whose page refreshes on returnRecordedAt itself.
   function notePhoneEntry(response) {
     const entry = { ...response, scanned: true, at: new Date() };
     setResult(entry);
     setLog((prev) => [entry, ...prev].slice(0, 12));
     beep(entry.success ? "success" : "error");
-    if (entry.success) onAfterSuccess?.();
+    if (entry.success && !phoneCount) onAfterSuccess?.();
+  }
+
+  // This device's camera, full screen. Opened from the tap itself, which is
+  // what lets a phone play the beeps that follow.
+  function openCamera() {
+    primeBeeper();
+    cameraChangedRef.current = false;
+    cameraOpenRef.current = true;
+    setCameraOpen(true);
+  }
+
+  function closeCamera() {
+    cameraOpenRef.current = false;
+    setCameraOpen(false);
+    if (cameraChangedRef.current) onAfterSuccess?.();
+    cameraChangedRef.current = false;
+    inputRef.current?.focus();
+  }
+
+  // The panel going away with the camera still open (its popup closed under
+  // it - Escape on a laptop): the page still catches up on what the camera
+  // changed, and noteCameraEntry on anything finishing later.
+  const afterSuccessRef = useRef(onAfterSuccess);
+  afterSuccessRef.current = onAfterSuccess;
+  useEffect(() => {
+    const open = cameraOpenRef;
+    const changed = cameraChangedRef;
+    return () => {
+      if (!open.current) return;
+      open.current = false;
+      if (changed.current) afterSuccessRef.current?.();
+      changed.current = false;
+    };
+  }, []);
+
+  // A result from the camera screen, into this panel's log (the screen beeped
+  // already). One that finishes after the screen closed refreshes the page's
+  // lists itself.
+  function noteCameraEntry(response) {
+    const entry = { ...response, scanned: true, at: new Date() };
+    setResult(entry);
+    setLog((prev) => [entry, ...prev].slice(0, 12));
+    if (!entry.success) return;
+    if (cameraOpenRef.current) cameraChangedRef.current = true;
+    else onAfterSuccess?.();
   }
 
   async function resolveDecision(choice) {
@@ -300,7 +349,7 @@ export default function ScanPanel({
 
   function pressScan() {
     if (isTouchDevice()) {
-      setScannerOpen(true);
+      openCamera();
       return;
     }
     setPairingOpen(true);
@@ -382,7 +431,7 @@ export default function ScanPanel({
           }}
           onUseThisCamera={() => {
             closePairing();
-            setScannerOpen(true);
+            openCamera();
           }}
         />
       ) : (
@@ -428,46 +477,10 @@ export default function ScanPanel({
         </Button>
       </form>
 
-      {!scannerOpen && resultCard ? <div className="mt-4">{resultCard}</div> : null}
+      {resultCard ? <div className="mt-4">{resultCard}</div> : null}
 
-      {scannerOpen ? (
-        <div className="fixed inset-0 z-50 flex flex-col bg-black">
-          <div className="flex items-center justify-between px-4 py-3">
-            <p className="text-sm font-medium text-white">{title}</p>
-            <button
-              type="button"
-              onClick={() => setScannerOpen(false)}
-              aria-label="Close scanner"
-              className="rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
-            >
-              <CloseIcon />
-            </button>
-          </div>
-
-          <CameraViewport id={cameraElementId} />
-
-          <div className="space-y-3 bg-black px-4 py-4">
-            <p className={`text-center text-sm ${camera.status === "error" ? "text-red-400" : "text-slate-300"}`}>
-              {camera.status === "loading"
-                ? "Opening camera…"
-                : camera.status === "error"
-                  ? camera.error
-                  : busy || pendingDecision
-                    ? "Processing — hold on before scanning the next parcel."
-                    : `Point the camera at the ${fieldLabel.toLowerCase()} barcode.`}
-              {camera.status === "error" ? (
-                <button
-                  type="button"
-                  onClick={camera.retry}
-                  className="ml-2 font-medium text-brand-300 underline"
-                >
-                  Try again
-                </button>
-              ) : null}
-            </p>
-            {resultCard}
-          </div>
-        </div>
+      {cameraOpen ? (
+        <CameraScanner deskId={deskId} muted={muted} onEntry={noteCameraEntry} onClose={closeCamera} />
       ) : null}
 
       {log.length > 0 ? (

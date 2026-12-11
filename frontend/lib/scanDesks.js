@@ -79,8 +79,10 @@ export const SCAN_DESKS = {
         : entry.card
           ? "Found (" + entry.card + ") — count the items in the popup"
           : "Found — count the items in the popup",
+    // orderId: the lookup's order_id, when the caller has it - the exact order,
+    // not just its number (several stores can share one in the Dispatch Hub).
     phoneCount: {
-      receive: (orderNumber, breakdown) => wmsService.scanReturn({ orderNumber, breakdown }),
+      receive: (orderNumber, breakdown, orderId) => wmsService.scanReturn({ orderNumber, orderId, breakdown }),
     },
   },
 };

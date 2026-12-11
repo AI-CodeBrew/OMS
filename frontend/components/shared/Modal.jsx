@@ -4,7 +4,18 @@ import { useEffect } from "react";
 import Portal from "./Portal";
 
 // headerRight: optional content shown at the top right, just before the ✕.
-export default function Modal({ open, onClose, title, headerRight, children, footer, width = "max-w-lg" }) {
+// layerClassName: its z-index - higher for a popup over a full-screen layer
+// that is itself above popups (the phone scanner's count, PhoneScanner).
+export default function Modal({
+  open,
+  onClose,
+  title,
+  headerRight,
+  children,
+  footer,
+  width = "max-w-lg",
+  layerClassName = "z-[100]",
+}) {
   useEffect(() => {
     if (!open) return undefined;
     function onKeyDown(e) {
@@ -20,7 +31,9 @@ export default function Modal({ open, onClose, title, headerRight, children, foo
   // below the bar (4rem), never behind or over it.
   return (
     <Portal>
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 px-4 pb-4 pt-20">
+    <div
+      className={`fixed inset-0 ${layerClassName} flex items-center justify-center bg-slate-900/40 px-4 pb-4 pt-20`}
+    >
       <div
         // Never taller than the screen: the body scrolls, so the header (and
         // its buttons) always stays in view.

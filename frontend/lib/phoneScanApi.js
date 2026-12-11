@@ -63,6 +63,13 @@ export const PHONE_SCAN_CALLS = {
 };
 
 // A return counted on the phone - the Returns desk's phoneCount.receive.
-export function receiveReturn(token, orderNumber, breakdown) {
-  return post(token, API_ENDPOINTS.wms.returnScan, { order_number: orderNumber, breakdown, note: "" });
+// orderId: the lookup's order_id - the exact order, as the laptop's receive
+// sends it (an order number alone can be on several Hub stores' orders).
+export function receiveReturn(token, orderNumber, breakdown, orderId) {
+  return post(token, API_ENDPOINTS.wms.returnScan, {
+    order_number: orderNumber,
+    order_id: orderId || undefined,
+    breakdown,
+    note: "",
+  });
 }

@@ -36,23 +36,77 @@ function loadHtml5Qrcode() {
 }
 
 /**
- * Plays a short tone without any audio asset. Created lazily on the first
- * scan (a user gesture, so autoplay policy is satisfied) and reused after
- * that. Every call is best-effort: a browser with audio blocked or
- * unavailable must still scan normally.
+ * Starts fetching the camera library before anyone presses Scan - a
+ * scanning page opening on a phone - so Scan only has the camera itself to
+ * wait for. Best-effort: Scan loads it anyway if this didn't.
+ */
+export function preloadBarcodeCamera() {
+  loadHtml5Qrcode().catch(() => {});
+}
+
+// A touch-first device is the phone itself, so Scan opens its camera directly;
+// anything with a mouse gets the QR code that hands scanning to a phone.
+export function isTouchDevice() {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+}
+
+// The scan sound's on/off switch (ScanPanel's speaker button), kept per browser.
+export const MUTE_STORAGE_KEY = "oms.scanPanel.muted";
+
+export function readScanMuted() {
+  try {
+    return window.localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+  } catch {
+    return false; // Private mode / blocked storage - default to sound on.
+  }
+}
+
+// One sound context for every scanner on the page. A phone only lets sound
+// start from a tap, and the beeps come later - after the server answers - so
+// the tap that opens a scanner starts it (primeBeeper) and each beep reuses it.
+let audioContext = null;
+
+function getAudioContext() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return null;
+  if (!audioContext) audioContext = new Ctor();
+  if (audioContext.state === "suspended") audioContext.resume();
+  return audioContext;
+}
+
+/**
+ * Call from the tap that opens a scanner (see above), so its beeps play on
+ * an iPhone too. Best-effort, and silent.
+ */
+export function primeBeeper() {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    // A silent blip inside the tap is what unlocks sound on iPhones.
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    oscillator.connect(gain);
+    gain.connect(ctx.destination);
+    oscillator.start();
+    oscillator.stop(ctx.currentTime + 0.01);
+  } catch {
+    // Sound is a convenience - never let it break opening the scanner.
+  }
+}
+
+/**
+ * Plays a short tone without any audio asset. The sound context is created
+ * on first use and shared (see getAudioContext). Every call is best-effort:
+ * a browser with audio blocked or unavailable must still scan normally.
  */
 export function useBeeper(muted) {
-  const contextRef = useRef(null);
-
   return useCallback(
     (kind) => {
       if (muted) return;
       try {
-        const Ctor = window.AudioContext || window.webkitAudioContext;
-        if (!Ctor) return;
-        if (!contextRef.current) contextRef.current = new Ctor();
-        const ctx = contextRef.current;
-        if (ctx.state === "suspended") ctx.resume();
+        const ctx = getAudioContext();
+        if (!ctx) return;
 
         // Success: a quick rising two-tone chirp. Failure: one lower,
         // longer buzz - deliberately unlike the success sound so they
@@ -86,15 +140,82 @@ export function useBeeper(muted) {
   );
 }
 
-// A fixed {width, height} qrbox is a fixed PIXEL size, not a fraction of the
-// video - on a real phone camera feed (often 720p+) a flat 260x160 box reads
-// as a tiny square lost in a huge dark frame, which is exactly what looked
-// wrong. Sizing it off the actual viewfinder dimensions (html5-qrcode calls
-// this back with them) makes the box fill most of the screen on any device.
-function wideQrbox(viewfinderWidth, viewfinderHeight) {
-  const width = Math.floor(viewfinderWidth * 0.85);
-  const height = Math.floor(Math.min(viewfinderHeight * 0.45, width * 0.6));
-  return { width, height };
+// A square scan box, as large as the camera area allows. Square suits QR codes
+// and still spans the width a long 1D barcode needs (user, 2026-12-11: square
+// on every phone, as the paired phone's scanner always was).
+export function squareQrbox(viewfinderWidth, viewfinderHeight) {
+  const side = Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.9);
+  return { width: side, height: side };
+}
+
+// The barcodes on courier labels and order slips. Phones without a built-in
+// barcode reader (iPhones) - and, every other frame, phones with one - decode
+// in JavaScript, which tries every format asked for on every frame. Leaving
+// out the ones no label here uses (PDF417, Aztec, MaxiCode, GS1 DataBar)
+// keeps each frame quick, so the camera stays smooth.
+const SCAN_FORMAT_NAMES = [
+  "CODE_128",
+  "CODE_39",
+  "CODE_93",
+  "CODABAR",
+  "ITF",
+  "EAN_13",
+  "EAN_8",
+  "UPC_A",
+  "UPC_E",
+  "QR_CODE",
+  "DATA_MATRIX",
+];
+
+function scanFormats() {
+  const all = window.Html5QrcodeSupportedFormats || {};
+  const picked = SCAN_FORMAT_NAMES.map((name) => all[name]).filter((v) => typeof v === "number");
+  return picked.length ? picked : undefined;
+}
+
+// The rear camera found last time, so the next Scan opens it straight away
+// instead of first listing every camera - which opens and closes one, the
+// slow part of opening on a phone. Forgotten as soon as it doesn't open
+// (another device, site data cleared).
+const CAMERA_STORAGE_KEY = "oms.scanCameraId";
+
+function rememberedCameraId() {
+  try {
+    return window.localStorage.getItem(CAMERA_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberCameraId(id) {
+  try {
+    if (id) window.localStorage.setItem(CAMERA_STORAGE_KEY, id);
+    else window.localStorage.removeItem(CAMERA_STORAGE_KEY);
+  } catch {
+    // Blocked storage - every Scan just looks the camera up again.
+  }
+}
+
+// {facingMode: "environment"} is only a hint, and real devices (confirmed -
+// it opened the front/selfie camera on a test device) can silently ignore it
+// rather than reject it, so there's no error to react to, just the wrong
+// camera. Naming an actual camera id is authoritative instead. getCameras()
+// itself requests camera access (briefly opening and immediately releasing a
+// stream) to unlock real device labels before enumerating, which is also what
+// shows the permission prompt. Returns the id, or null.
+async function findRearCamera(Html5Qrcode) {
+  try {
+    const cameras = await Html5Qrcode.getCameras();
+    if (cameras && cameras.length > 0) {
+      const rear = cameras.find((c) => /back|rear|environment/i.test(c.label));
+      return (rear || cameras[cameras.length - 1]).id;
+    }
+  } catch {
+    // Permission denied, or enumeration isn't supported here - the
+    // facingMode hint still gives start() something to try, and start()
+    // itself will surface a real denial to the caller.
+  }
+  return null;
 }
 
 /**
@@ -104,7 +225,7 @@ function wideQrbox(viewfinderWidth, viewfinderHeight) {
  * doesn't stay on in the background.
  *
  * Optional: `qrbox(viewfinderWidth, viewfinderHeight) -> {width, height}`
- * shapes the scan box (default: the wide box above), and `highResolution`
+ * shapes the scan box (default: the square above), and `highResolution`
  * asks the camera for a sharper feed, which thin 1D barcode bars need to be
  * read from arm's length. Both are read once, when the camera opens.
  *
@@ -112,7 +233,7 @@ function wideQrbox(viewfinderWidth, viewfinderHeight) {
  * and permission is requested, "active" once frames are being decoded,
  * "error" on a denied/unavailable camera. retry() re-runs after a failure.
  */
-export function useBarcodeCamera({ open, elementId, onDecode, qrbox = wideQrbox, highResolution = false }) {
+export function useBarcodeCamera({ open, elementId, onDecode, qrbox = squareQrbox, highResolution = false }) {
   const [status, setStatus] = useState("idle");
   const [error, setError] = useState("");
   // Bumped by retry() - included in the effect's dependencies purely to force
@@ -142,64 +263,55 @@ export function useBarcodeCamera({ open, elementId, onDecode, qrbox = wideQrbox,
           .then(() => scanner.clear())
           .catch(() => {});
       } catch {
-        // Still opening - the .then after start() stops it instead.
+        // Still opening (or never opened) - the .then after start() stops it instead.
       }
     }
 
     loadHtml5Qrcode()
       .then(async () => {
         if (cancelled) return;
-        const { Html5Qrcode, Html5QrcodeSupportedFormats } = window;
-        const formats = Object.values(Html5QrcodeSupportedFormats || {}).filter(
-          (v) => typeof v === "number"
-        );
-        const starting = new Html5Qrcode(elementId, {
-          formatsToSupport: formats.length ? formats : undefined,
-          verbose: false,
-        });
-
-        // {facingMode: "environment"} is only a hint, and real devices
-        // (confirmed - it opened the front/selfie camera on a test
-        // device) can silently ignore it rather than reject it, so
-        // there's no error to react to, just the wrong camera. Naming an
-        // actual camera id is authoritative instead. getCameras() itself
-        // requests camera access (briefly opening and immediately
-        // releasing a stream) to unlock real device labels before
-        // enumerating, which is also what shows the permission prompt -
-        // start() below then opens the specific device chosen here.
-        let cameraTarget = { facingMode: "environment" };
-        try {
-          const cameras = await Html5Qrcode.getCameras();
-          if (cameras && cameras.length > 0) {
-            const rear = cameras.find((c) => /back|rear|environment/i.test(c.label));
-            cameraTarget = (rear || cameras[cameras.length - 1]).id;
-          }
-        } catch {
-          // Permission denied, or enumeration isn't supported here - the
-          // facingMode hint above still gives start() something to try,
-          // and start() itself will surface a real denial to the caller.
-        }
-        if (cancelled) return;
-
-        scanner = starting;
+        const { Html5Qrcode } = window;
         const { qrbox: shapeBox, highResolution: sharp } = optionsRef.current;
-        const startConfig = { fps: 10, qrbox: shapeBox };
-        if (sharp) {
-          // Same camera as chosen above, only asking for more pixels. "ideal"
-          // is a preference, never a failure - a camera that can't do it
-          // just opens at its own best.
-          startConfig.videoConstraints = {
-            ...(typeof cameraTarget === "string" ? { deviceId: { exact: cameraTarget } } : cameraTarget),
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          };
+
+        // Opens `target` - a camera id, or the facingMode hint - in a new
+        // scanner on the element (start() clears whatever a failed try left).
+        function openCamera(target) {
+          const starting = new Html5Qrcode(elementId, { formatsToSupport: scanFormats(), verbose: false });
+          scanner = starting;
+          const startConfig = { fps: 10, qrbox: shapeBox };
+          if (sharp) {
+            // Same camera, only asking for more pixels. "ideal" is a
+            // preference, never a failure - a camera that can't do it just
+            // opens at its own best.
+            startConfig.videoConstraints = {
+              ...(typeof target === "string" ? { deviceId: { exact: target } } : target),
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            };
+          }
+          return starting.start(
+            target,
+            startConfig,
+            (decodedText) => onDecodeRef.current?.(decodedText),
+            () => {} // fires on every frame with no code in view - not an error
+          );
         }
-        return starting.start(
-          cameraTarget,
-          startConfig,
-          (decodedText) => onDecodeRef.current?.(decodedText),
-          () => {} // fires on every frame with no code in view - not an error
-        );
+
+        const remembered = rememberedCameraId();
+        if (remembered) {
+          try {
+            await openCamera(remembered);
+            return;
+          } catch {
+            // Not this device's camera any more - forget it and look again.
+            rememberCameraId("");
+            if (cancelled) return;
+          }
+        }
+        const found = await findRearCamera(Html5Qrcode);
+        if (cancelled) return;
+        await openCamera(found || { facingMode: "environment" });
+        if (found) rememberCameraId(found);
       })
       .then(() => {
         if (!cancelled) setStatus("active");
@@ -209,11 +321,13 @@ export function useBarcodeCamera({ open, elementId, onDecode, qrbox = wideQrbox,
       })
       .catch((err) => {
         if (cancelled) return;
+        // The library rejects with plain strings as well as Errors.
+        const text = typeof err === "string" ? err : err?.message || "";
         setStatus("error");
         setError(
-          err?.message?.includes("Permission")
+          /Permission|NotAllowed/i.test(text)
             ? "Camera permission was denied - allow camera access and try again."
-            : err?.message || "Could not open the camera."
+            : text || "Could not open the camera."
         );
       });
 

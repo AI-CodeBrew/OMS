@@ -12,6 +12,8 @@ import Pagination from "../../../components/shared/Pagination";
 import DateRangeFilter from "../../../components/orders/DateRangeFilter";
 import { useSessionDateRange } from "../../../store/dateFilterStore";
 import ScanPanel from "../../../components/wms/ScanPanel";
+import CameraScanner from "../../../components/wms/CameraScanner";
+import { isTouchDevice, preloadBarcodeCamera, primeBeeper, readScanMuted } from "../../../components/wms/barcodeCamera";
 import { describeReturnOutcome, SCAN_DESKS } from "../../../lib/scanDesks";
 import { usePhoneScanStore } from "../../../lib/phoneScanSession";
 import ReturnBreakdownModal from "../../../components/wms/ReturnBreakdownModal";
@@ -114,6 +116,15 @@ export default function ReturnsPage() {
   const [receiving, setReceiving] = useState(null);
   // The Scan popup (Awaiting Scan's Scan button).
   const [scanOpen, setScanOpen] = useState(false);
+  // Scan on a phone: the full-screen camera straight away (CameraScanner) -
+  // the same screen and flow as a phone paired by QR code: a square camera,
+  // each count received in the background while the next parcel is scanned
+  // (user, 2026-12-11). { muted } while open, else null.
+  const [camera, setCamera] = useState(null);
+  const cameraOpenRef = useRef(false);
+  // A return was received on the camera since it opened - the list catches
+  // up once it closes, not after every parcel (that would only slow the phone).
+  const cameraReceivedRef = useRef(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -208,6 +219,41 @@ export default function ReturnsPage() {
       }),
     [load]
   );
+
+  // On a phone the camera library starts loading with the page, so Scan
+  // opens the camera without that wait.
+  useEffect(() => {
+    if (canWrite && isTouchDevice()) preloadBarcodeCamera();
+  }, [canWrite]);
+
+  // Scan: the camera at once on a phone (opened from the tap itself, which is
+  // what lets it beep); the popup elsewhere - barcode gun, typing, or a phone
+  // paired by its QR code.
+  function openScan() {
+    if (!isTouchDevice()) {
+      setScanOpen(true);
+      return;
+    }
+    primeBeeper();
+    cameraReceivedRef.current = false;
+    cameraOpenRef.current = true;
+    setCamera({ muted: readScanMuted() });
+  }
+
+  function closeCamera() {
+    cameraOpenRef.current = false;
+    setCamera(null);
+    if (cameraReceivedRef.current) load();
+    cameraReceivedRef.current = false;
+  }
+
+  // A result from the camera screen. A receive that finishes after it closed
+  // refreshes the list itself.
+  function noteCameraEntry(entry) {
+    if (!entry.success) return;
+    if (cameraOpenRef.current) cameraReceivedRef.current = true;
+    else load();
+  }
 
   function applyBucket(value) {
     setBucket(value);
@@ -366,7 +412,7 @@ export default function ReturnsPage() {
             {/* Scan on the right, opening the scan box in a popup - any card:
                 Return in Transit parcels are scanned too. */}
             {canWrite ? (
-              <Button onClick={() => setScanOpen(true)} className="ml-auto">
+              <Button onClick={openScan} className="w-full py-3 sm:ml-auto sm:w-auto sm:py-2">
                 Scan
               </Button>
             ) : null}
@@ -488,6 +534,9 @@ export default function ReturnsPage() {
       <Modal open={scanOpen} onClose={() => setScanOpen(false)} title="Scan" width="max-w-md">
         <ScanPanel
           {...SCAN_DESKS.returns}
+          // This device's camera ("Use this device's camera") counts and
+          // receives on its own screen - the list refreshes when it closes.
+          onAfterSuccess={load}
           onScan={async (trackingNumber) => {
             // This device's camera keeps reading while the count popup is open -
             // the next parcel must not replace the one being counted.
@@ -524,6 +573,10 @@ export default function ReturnsPage() {
 
       {/* After the Scan popup, so the count popup opens on top of it. */}
       <ReturnBreakdownModal request={receiving} onConfirm={confirmReceive} onClose={() => setReceiving(null)} />
+
+      {camera ? (
+        <CameraScanner deskId="returns" muted={camera.muted} onEntry={noteCameraEntry} onClose={closeCamera} />
+      ) : null}
 
       <ReturnsImportModal
         open={importOpen}
