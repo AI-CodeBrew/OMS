@@ -144,6 +144,7 @@ export const API_ENDPOINTS = {
     stockSummary: "/api/wms/stock/summary/",
     stockOverview: "/api/wms/stock/overview/",
     stockExport: "/api/wms/stock/export/",
+    stockExportPdf: "/api/wms/stock/export-pdf/",
     stockImport: "/api/wms/stock/import/",
     stockReport: (id) => `/api/wms/stock/${id}/report/`,
     stockImportSkus: "/api/wms/stock/import-skus/",

@@ -361,6 +361,20 @@ SHOPIFY_WEBHOOK_CHECK = (
     env("SHOPIFY_WEBHOOK_CHECK", default="true" if SMARTLANE_AUTO_POLL else "false").lower() == "true"
 )
 SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS = int(env("SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS", default="300"))
+# Order-sync safety for the Shopify test / app-review stores only
+# (services.SHOPIFY_ORDER_CHECK_STORES - md-files/SHOPIFY_ORDER_SYNC_SAFETY_PLAN.md).
+# "Sync New Orders" there looks this far back before its bookmark and
+# fetches only the orders OMS doesn't have.
+SHOPIFY_SYNC_OVERLAP_HOURS = int(env("SHOPIFY_SYNC_OVERLAP_HOURS", default="72"))
+# The automatic order check (integrations/shopify_reconcile.py) on those
+# stores: off / dry_run (only logs what it would create) / on.
+SHOPIFY_RECONCILE = env("SHOPIFY_RECONCILE", default="off").strip().lower()
+SHOPIFY_RECONCILE_INTERVAL_SECONDS = int(env("SHOPIFY_RECONCILE_INTERVAL_SECONDS", default="300"))
+SHOPIFY_RECONCILE_LOOKBACK_HOURS = int(env("SHOPIFY_RECONCILE_LOOKBACK_HOURS", default="72"))
+SHOPIFY_RECONCILE_MAX_PER_ROUND = int(env("SHOPIFY_RECONCILE_MAX_PER_ROUND", default="100"))
+# First round this long after the server starts - the courier pollers all
+# start at boot (outage note 2026-12-04).
+SHOPIFY_RECONCILE_START_DELAY_SECONDS = int(env("SHOPIFY_RECONCILE_START_DELAY_SECONDS", default="180"))
 # Logs the database pool (core/pool_monitor.py): once a minute how many of
 # its connections are in use and how many requests waited or timed out, and
 # a warning within seconds when it's full - so if it fills up again the log

@@ -165,6 +165,7 @@ export default function WmsPage() {
   const [pushOpen, setPushOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // The table as a CSV - with the search and card picked here.
   async function onExport() {
@@ -180,6 +181,23 @@ export default function WmsPage() {
       setError(err.message || "Export failed");
     } finally {
       setExporting(false);
+    }
+  }
+
+  // The same rows and columns as a PDF report (user, 2026-12-12).
+  async function onExportPdf() {
+    setExportingPdf(true);
+    setError("");
+    try {
+      await wmsService.exportInventoryPdf({
+        search: appliedSearch || undefined,
+        activity: activity || undefined,
+        sku: skuTab,
+      });
+    } catch (err) {
+      setError(err.message || "Could not make the PDF");
+    } finally {
+      setExportingPdf(false);
     }
   }
 
@@ -405,6 +423,14 @@ export default function WmsPage() {
           <div className="ml-auto flex flex-wrap gap-2">
             <Button variant="secondary" onClick={onExport} loading={exporting}>
               Export
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={onExportPdf}
+              loading={exportingPdf}
+              title="This tab's products (with the search and card picked) as a PDF report - every column and row"
+            >
+              Download PDF
             </Button>
             {canWrite ? (
               <>

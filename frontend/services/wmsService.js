@@ -223,6 +223,29 @@ class WmsService {
     );
   }
 
+  // The same table as a PDF report (A4 landscape, every column and row) -
+  // the same params as exportInventory.
+  async exportInventoryPdf(params = {}) {
+    const day = new Date().toISOString().slice(0, 10);
+    const response = await fetch(
+      `${apiConfig.baseUrl}${API_ENDPOINTS.wms.stockExportPdf}${buildQuery(params)}`,
+      { headers: authService.getAuthHeaders() }
+    );
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.detail || "Could not make the PDF");
+    }
+    const blob = await response.blob();
+    const href = window.URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = `inventory_report_${day}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(href);
+  }
+
   // Sets each row's stock to its Available - a dry run unless apply.
   // Returns {rows, update, create, unchanged, error, applied, results}.
   async importInventory(file, { apply = false } = {}) {

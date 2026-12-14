@@ -294,6 +294,27 @@ def fetch_orders_by_ids(shop_domain, access_token, api_version, ids):
     return resp.json().get("orders", [])
 
 
+def iter_updated_orders(shop_domain, access_token, api_version, *, updated_at_min, page_size=250, max_pages=20):
+    """Yields pages of full orders changed on Shopify since updated_at_min
+    (ISO string), oldest change first - the order check's Shopify-edits
+    pass (integrations/shopify_reconcile.py). Same 429 back-off and cursor
+    paging as iter_order_ids."""
+    url = f"{_base_url(shop_domain, api_version)}/orders.json"
+    headers = {"X-Shopify-Access-Token": access_token}
+    params = {"status": "any", "limit": page_size, "order": "updated_at asc", "updated_at_min": updated_at_min}
+    page_info = None
+    for _ in range(max_pages):
+        query = {"limit": page_size, "page_info": page_info} if page_info else params
+        resp = _get_with_backoff(url, headers, query)
+        if not resp.ok:
+            raise ShopifyAPIError(f"Failed to fetch changed orders: {resp.status_code} {resp.text}")
+        yield resp.json().get("orders", [])
+        match = _NEXT_PAGE_INFO_RE.search(resp.headers.get("Link", ""))
+        if not match:
+            break
+        page_info = match.group(1)
+
+
 def iter_order_pages(
     shop_domain,
     access_token,
@@ -711,3 +732,235 @@ def iter_variant_images(shop_domain, access_token, api_version, *, page_size=250
         if not match:
             break
         page_info = match.group(1)
+
+
+# --- Pushing OMS edits onto the Shopify order (user, 2026-12-12) ---------
+# GraphQL only: Shopify's REST Admin API is legacy for new public apps.
+# Used by integrations.services.push_order_edit_to_shopify and the cancel /
+# booking-undo part of sync_order_to_shopify - any store with Status Push on.
+
+
+def _gid(kind, numeric_id):
+    return f"gid://shopify/{kind}/{numeric_id}"
+
+
+def fetch_order_for_push(shop_domain, access_token, api_version, shopify_order_id):
+    """What a push needs to know about the order as it is on Shopify now:
+    cancelled or not, paid or not, its currency and its shipping address."""
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """query($id: ID!) {
+          order(id: $id) {
+            id updatedAt cancelledAt displayFinancialStatus canMarkAsPaid currencyCode
+            shippingAddress { firstName lastName address1 address2 city zip phone countryCodeV2 provinceCode company }
+          }
+        }""",
+        {"id": _gid("Order", shopify_order_id)},
+    )
+    order = data.get("order")
+    if not order:
+        raise ShopifyAPIError(f"Shopify has no order {shopify_order_id}")
+    return order
+
+
+def update_order_contact(shop_domain, access_token, api_version, shopify_order_id, *, shipping_address=None, email=None):
+    """orderUpdate - the shipping address (name, phone, address, city) and/or
+    the email. Returns the order's updatedAt."""
+    order_input = {"id": _gid("Order", shopify_order_id)}
+    if shipping_address is not None:
+        order_input["shippingAddress"] = shipping_address
+    if email is not None:
+        order_input["email"] = email
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """mutation($input: OrderInput!) {
+          orderUpdate(input: $input) { order { updatedAt } userErrors { field message } }
+        }""",
+        {"input": order_input},
+    )
+    result = data.get("orderUpdate") or {}
+    _raise_user_errors(result, "Shopify refused the address / email change")
+    return (result.get("order") or {}).get("updatedAt")
+
+
+def mark_order_paid(shop_domain, access_token, api_version, shopify_order_id):
+    """orderMarkAsPaid - records the outstanding amount as paid. Returns the
+    order's updatedAt."""
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """mutation($input: OrderMarkAsPaidInput!) {
+          orderMarkAsPaid(input: $input) { order { updatedAt displayFinancialStatus } userErrors { field message } }
+        }""",
+        {"input": {"id": _gid("Order", shopify_order_id)}},
+    )
+    result = data.get("orderMarkAsPaid") or {}
+    _raise_user_errors(result, "Shopify refused to mark the order paid")
+    return (result.get("order") or {}).get("updatedAt")
+
+
+_ORDER_CANCEL = """mutation($id: ID!, $note: String) {
+  orderCancel(orderId: $id, reason: OTHER, restock: true, notifyCustomer: false, staffNote: $note%s) {
+    job { id } orderCancelUserErrors { field message code }
+  }
+}"""
+
+
+def cancel_order(shop_domain, access_token, api_version, shopify_order_id, *, staff_note=""):
+    """orderCancel - items back in stock, the customer not emailed, nothing
+    refunded (a paid order's refund stays the merchant's decision on
+    Shopify). Older API versions insist on `refund`; asked again with
+    refund: false when Shopify says so."""
+    variables = {"id": _gid("Order", shopify_order_id), "note": (staff_note or "")[:255] or None}
+    try:
+        data = graphql(shop_domain, access_token, api_version, _ORDER_CANCEL % "", variables)
+    except ShopifyAPIError as exc:
+        if "refund" not in str(exc).lower():
+            raise
+        data = graphql(shop_domain, access_token, api_version, _ORDER_CANCEL % ", refund: false", variables)
+    errors = (data.get("orderCancel") or {}).get("orderCancelUserErrors") or []
+    if errors:
+        raise ShopifyAPIError("Shopify refused the cancel: " + "; ".join(e.get("message", "") for e in errors))
+
+
+def cancel_fulfillment(shop_domain, access_token, api_version, fulfillment_id):
+    """fulfillmentCancel - the order goes back to Unfulfilled on Shopify."""
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """mutation($id: ID!) {
+          fulfillmentCancel(id: $id) { fulfillment { id status } userErrors { field message } }
+        }""",
+        {"id": _gid("Fulfillment", fulfillment_id)},
+    )
+    _raise_user_errors(data.get("fulfillmentCancel"), "Shopify refused to cancel the fulfillment")
+
+
+def _line_name(line):
+    """A Shopify line item's name the way OMS stores it - "Title - Variant"
+    (integrations.services.upsert_order_from_shopify)."""
+    title = (line.get("title") or "Item").strip()
+    variant = (line.get("variantTitle") or "").strip()
+    return f"{title} - {variant}" if variant and variant != "Default Title" else title
+
+
+def _find_variant_for_sku(shop_domain, access_token, api_version, sku):
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """query($q: String!) { productVariants(first: 5, query: $q) { nodes { id sku price } } }""",
+        {"q": f'sku:"{sku}"'},
+    )
+    for node in (data.get("productVariants") or {}).get("nodes", []):
+        if (node.get("sku") or "") == sku:
+            return node
+    return None
+
+
+def plan_item_edit(lines, wanted, find_variant):
+    """The order-edit steps that make Shopify's line items what OMS has.
+
+    `lines`: the calculated order's line items (quantity > 0 only).
+    `wanted`: OMS's items, [{"name", "sku", "quantity", "price" (Decimal)}].
+    `find_variant(sku)` -> {"id", "price"} or None.
+
+    A line is matched by SKU, else by name. Same price: only its quantity
+    is set. A changed price can't be set on a line Shopify already has, so
+    it is taken off and the product goes on again as a custom item at
+    OMS's price. A new product is the store's real variant when its SKU is
+    one with OMS's price, else a custom item. Lines OMS doesn't have are
+    taken off (back in stock). Returns [(op, kwargs)]."""
+    from decimal import Decimal
+
+    remaining = list(lines)
+    steps = []
+    for item in wanted:
+        sku, name = (item.get("sku") or "").strip(), (item.get("name") or "").strip()
+        match = next((ln for ln in remaining if sku and (ln.get("sku") or "").strip() == sku), None)
+        if match is None:
+            match = next((ln for ln in remaining if _line_name(ln) == name), None)
+        quantity, price = int(item["quantity"]), Decimal(str(item["price"]))
+        if match is not None:
+            remaining.remove(match)
+            line_price = Decimal(str(((match.get("originalUnitPriceSet") or {}).get("shopMoney") or {}).get("amount") or "0"))
+            if line_price == price:
+                if int(match.get("quantity") or 0) != quantity:
+                    steps.append(("set_quantity", {"line": match["id"], "quantity": quantity}))
+                continue
+            steps.append(("set_quantity", {"line": match["id"], "quantity": 0}))
+            steps.append(("add_custom", {"title": name, "price": price, "quantity": quantity}))
+            continue
+        variant = find_variant(sku) if sku else None
+        if variant and Decimal(str(variant.get("price") or "0")) == price:
+            steps.append(("add_variant", {"variant": variant["id"], "quantity": quantity}))
+        else:
+            steps.append(("add_custom", {"title": name, "price": price, "quantity": quantity}))
+    for line in remaining:
+        steps.append(("set_quantity", {"line": line["id"], "quantity": 0}))
+    return steps
+
+
+def edit_order_items(shop_domain, access_token, api_version, shopify_order_id, wanted, *, currency, staff_note=""):
+    """Makes the order's products on Shopify what OMS has (plan_item_edit),
+    in one order edit, without emailing the customer. Returns the order's
+    updatedAt, or None when Shopify already had them."""
+    args = (shop_domain, access_token, api_version)
+    data = graphql(
+        *args,
+        """mutation($id: ID!) {
+          orderEditBegin(id: $id) {
+            calculatedOrder {
+              id
+              lineItems(first: 100) {
+                nodes { id quantity sku title variantTitle originalUnitPriceSet { shopMoney { amount } } }
+              }
+            }
+            userErrors { field message }
+          }
+        }""",
+        {"id": _gid("Order", shopify_order_id)},
+    )
+    begin = data.get("orderEditBegin") or {}
+    _raise_user_errors(begin, "Shopify refused to start the order edit")
+    calculated = begin.get("calculatedOrder") or {}
+    lines = [ln for ln in ((calculated.get("lineItems") or {}).get("nodes") or []) if int(ln.get("quantity") or 0) > 0]
+    steps = plan_item_edit(lines, wanted, lambda sku: _find_variant_for_sku(*args, sku))
+    if not steps:
+        return None
+    edit_id = calculated["id"]
+    for op, kw in steps:
+        if op == "set_quantity":
+            data = graphql(
+                *args,
+                """mutation($id: ID!, $line: ID!, $qty: Int!) {
+                  orderEditSetQuantity(id: $id, lineItemId: $line, quantity: $qty, restock: true) { userErrors { field message } }
+                }""",
+                {"id": edit_id, "line": kw["line"], "qty": kw["quantity"]},
+            )
+            _raise_user_errors(data.get("orderEditSetQuantity"), "Shopify refused a quantity change")
+        elif op == "add_variant":
+            data = graphql(
+                *args,
+                """mutation($id: ID!, $variant: ID!, $qty: Int!) {
+                  orderEditAddVariant(id: $id, variantId: $variant, quantity: $qty, allowDuplicates: true) { userErrors { field message } }
+                }""",
+                {"id": edit_id, "variant": kw["variant"], "qty": kw["quantity"]},
+            )
+            _raise_user_errors(data.get("orderEditAddVariant"), "Shopify refused to add a product")
+        else:
+            data = graphql(
+                *args,
+                """mutation($id: ID!, $title: String!, $price: MoneyInput!, $qty: Int!) {
+                  orderEditAddCustomItem(id: $id, title: $title, price: $price, quantity: $qty, requiresShipping: true) { userErrors { field message } }
+                }""",
+                {"id": edit_id, "title": kw["title"][:255] or "Item",
+                 "price": {"amount": str(kw["price"]), "currencyCode": currency}, "qty": kw["quantity"]},
+            )
+            _raise_user_errors(data.get("orderEditAddCustomItem"), "Shopify refused to add a product")
+    data = graphql(
+        *args,
+        """mutation($id: ID!, $note: String) {
+          orderEditCommit(id: $id, notifyCustomer: false, staffNote: $note) { order { updatedAt } userErrors { field message } }
+        }""",
+        {"id": edit_id, "note": (staff_note or "")[:255] or None},
+    )
+    commit = data.get("orderEditCommit") or {}
+    _raise_user_errors(commit, "Shopify refused to save the order edit")
+    return (commit.get("order") or {}).get("updatedAt")

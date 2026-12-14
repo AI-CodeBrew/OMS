@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import uuid
+from datetime import timedelta
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -873,7 +874,11 @@ class ShopifySyncView(APIView):
             # clicked again or the "Sync New Orders" label - both hit this
             # branch automatically once last_synced_at is set.
             mode = "incremental"
-            created_at_min = connection.last_synced_at.isoformat()
+            # A few days back too, so an order that slipped past the
+            # bookmark is still found - run_shopify_sync then takes only the
+            # ones OMS doesn't have (services.SHOPIFY_ORDER_CHECK_STORES note).
+            since = connection.last_synced_at - timedelta(hours=settings.SHOPIFY_SYNC_OVERLAP_HOURS)
+            created_at_min = since.isoformat()
             created_at_max = None
         else:
             mode = "full"
@@ -952,8 +957,10 @@ def shopify_order_webhook(request):
             payload,
             shop_label=connection.shop_name or connection.shop_domain,
         )
-        connection.last_synced_at = timezone.now()
-        connection.save(update_fields=["last_synced_at"])
+        # A webhook never moves the sync bookmark (last_synced_at) any more:
+        # one for an old order moved it past orders that never arrived, and
+        # "Sync New Orders" never looked back for them (services.
+        # SHOPIFY_ORDER_CHECK_STORES note).
 
     return JsonResponse({"success": True})
 

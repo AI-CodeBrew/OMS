@@ -543,6 +543,32 @@ class StockItemViewSet(viewsets.ModelViewSet):
         response["Content-Disposition"] = 'attachment; filename="inventory.csv"'
         return response
 
+    @action(detail=False, methods=["get"], url_path="export-pdf")
+    def export_inventory_pdf(self, request):
+        """The Inventory page's Download PDF: Export's rows and columns, with
+        the page's search / card / tab, on A4 landscape (wms/inventory_pdf.py)."""
+        from django.http import HttpResponse
+
+        from core.models import Organization
+        from integrations.barqraftar.loadsheet import render_pdf
+
+        from .inventory_pdf import inventory_html
+
+        params = request.query_params
+        search, activity, sku_filter = params.get("search") or "", params.get("activity") or "", params.get("sku") or ""
+        rows, summary = services.inventory_overview(
+            request.organization_id, search=search, activity=activity, sku_filter=sku_filter
+        )
+        store_name = Organization.objects.filter(id=request.organization_id).values_list("name", flat=True).first()
+        html_doc = inventory_html(rows, summary, store_name, search=search, activity=activity, sku_filter=sku_filter)
+        try:
+            pdf_bytes = render_pdf(html_doc, context="inventory report", landscape=True, page_numbers=True)
+        except Exception as exc:  # noqa: BLE001 - the worker's own message is the useful part
+            return Response({"detail": str(exc).replace("BarqRaftar ", "")}, status=status.HTTP_502_BAD_GATEWAY)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = 'attachment; filename="inventory_report.pdf"'
+        return response
+
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser, FormParser])
     def import_inventory(self, request):
         """Sets each row's stock to its Available (wms.inventory_io) - a dry

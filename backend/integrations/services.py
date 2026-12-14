@@ -1,8 +1,10 @@
+import json
 import logging
 import re
 import time
 import zoneinfo
 from datetime import timedelta
+from datetime import timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -111,6 +113,11 @@ def sync_order_to_shopify(order, *, with_events=True):
     args = (connection.shop_domain, connection.access_token, settings.SHOPIFY_API_VERSION)
     errors = []
 
+    # Cancelled in OMS, or its booking undone: Shopify too - only on a real
+    # status change (not "Push all statuses now").
+    if with_events:
+        errors += _push_cancel_and_unbook(order, args)
+
     if order.tracking_number and order.status in _SHOPIFY_FULFILLMENT_STATUSES and not order.shopify_fulfillment_id:
         try:
             fulfillment = shopify_client.create_fulfillment(
@@ -161,6 +168,197 @@ def sync_order_to_shopify(order, *, with_events=True):
             Order.all_objects.filter(pk=order.pk).update(customer_tags=order.customer_tags)
         except shopify_client.ShopifyAPIError as exc:
             errors.append(str(exc))
+    return errors
+
+
+# --- OMS changes pushed onto the Shopify order (user, 2026-12-12) --------
+# "push to shopify should change what is changed in oms" - on every store
+# whose Status Push is on (user: "should also work for all stores if push is
+# on"):
+# - an Edit in OMS: customer name / phone / address / city / postal code /
+#   country (Shopify's shipping address), email, products (an order edit),
+#   and Prepaid or Paid -> marked paid on Shopify. Delivered never marks an
+#   order paid. Delivery charge and discounts stay OMS's own;
+# - cancelled in OMS -> cancelled on Shopify (back in stock, nobody emailed,
+#   nothing refunded); a booking undone -> its Shopify fulfillment cancelled.
+# Shopify then sends the order back (orders/updated). That echo must not
+# put Shopify's version over OMS's - a custom item has no SKU, say - so a
+# push stamps the order's shopify_synced with "oms_push_upto" (Shopify's
+# updatedAt after the push) and upsert_order_from_shopify only refreshes its
+# snapshot from any payload up to then (_is_oms_push_echo). On a store
+# without the resync switch a later Shopify update is ignored anyway.
+_PUSH_ADDRESS_FIELDS = {
+    "customer_name", "customer_phone", "address_line1", "address_line2", "city", "postal_code", "country",
+}
+_COUNTRY_CODES = {"pakistan": "PK", "united arab emirates": "AE", "uae": "AE", "india": "IN"}
+# A push in progress: Shopify payloads up to this far ahead are its echo.
+_PUSH_WINDOW = timedelta(seconds=60)
+
+
+def _shipping_address_for_push(order, fields, existing):
+    """The Shopify shipping address after an OMS edit: Shopify's own address
+    with ONLY the fields the edit changed replaced - a store that doesn't
+    pull Shopify's changes may have a newer address there than OMS has, and
+    an OMS phone edit must not put OMS's old address back (user,
+    2026-12-12). An order with no address on Shopify gets OMS's whole one."""
+    first, _, last = (order.customer_name or "").strip().partition(" ")
+    country = (order.country or "").strip()
+    code = _COUNTRY_CODES.get(country.lower()) or (country.upper() if len(country) == 2 else None)
+    from_oms = {
+        "customer_name": {"firstName": first, "lastName": last.strip()},
+        "customer_phone": {"phone": order.customer_phone or ""},
+        "address_line1": {"address1": order.address_line1 or ""},
+        "address_line2": {"address2": order.address_line2 or ""},
+        "city": {"city": order.city or ""},
+        "postal_code": {"zip": order.postal_code or ""},
+        "country": {"countryCode": code} if code else {},
+    }
+    existing = existing or {}
+    if not any(existing.get(k) for k in ("address1", "city", "firstName", "lastName", "phone")):
+        fields = set(from_oms)
+    shipping = {
+        "firstName": existing.get("firstName"),
+        "lastName": existing.get("lastName"),
+        "phone": existing.get("phone"),
+        "address1": existing.get("address1"),
+        "address2": existing.get("address2"),
+        "city": existing.get("city"),
+        "zip": existing.get("zip"),
+        "countryCode": existing.get("countryCodeV2"),
+        "provinceCode": existing.get("provinceCode"),
+        "company": existing.get("company"),
+    }
+    for field in fields:
+        shipping.update(from_oms.get(field, {}))
+    return {k: v for k, v in shipping.items() if v is not None}
+
+
+def _set_push_marker(order_id, value):
+    """Sets (or with None removes) shopify_synced.oms_push_upto in place -
+    the rest of the snapshot is left as the database has it."""
+    from django.db.models.expressions import RawSQL
+
+    if value:
+        expr = RawSQL(
+            "coalesce(shopify_synced, '{}'::jsonb) || jsonb_build_object('oms_push_upto', %s::text)", [value]
+        )
+    else:
+        expr = RawSQL("shopify_synced - 'oms_push_upto'", [])
+    Order.all_objects.filter(pk=order_id).update(shopify_synced=expr)
+
+
+def _cancel_reverted_in_oms(order, shopify_order):
+    """True when OMS moved `order` out of Cancelled (Revert) at or after the
+    time Shopify cancelled it - that Shopify cancel is already undone in OMS.
+    A cancel with no time, or never reverted, is a real one."""
+    from oms.models import OrderStatusEvent
+
+    cancelled_at = parse_datetime(shopify_order.get("cancelled_at") or "")
+    if cancelled_at is None:
+        return False
+    return OrderStatusEvent.all_objects.filter(
+        order_id=order.pk, from_status="cancelled", created_at__gte=cancelled_at
+    ).exists()
+
+
+def _is_oms_push_echo(previous, shopify_order):
+    upto = parse_datetime((previous or {}).get("oms_push_upto") or "")
+    updated = parse_datetime(shopify_order.get("updated_at") or "")
+    return bool(upto and updated and updated <= upto)
+
+
+def _push_cancel_and_unbook(order, args):
+    from oms.services import UNFULFILLED_STATUSES
+
+    errors = []
+    if order.shopify_fulfillment_id and order.status in UNFULFILLED_STATUSES:
+        try:
+            shopify_client.cancel_fulfillment(*args, order.shopify_fulfillment_id)
+        except shopify_client.ShopifyAPIError as exc:
+            # Already cancelled on Shopify is what we wanted anyway.
+            if "already" not in str(exc).lower():
+                errors.append(str(exc))
+                return errors
+        order.shopify_fulfillment_id = None
+        Order.all_objects.filter(pk=order.pk).update(shopify_fulfillment_id=None)
+    if order.status == "cancelled":
+        try:
+            current = shopify_client.fetch_order_for_push(*args, order.shopify_order_id)
+            if not current.get("cancelledAt"):
+                shopify_client.cancel_order(
+                    *args, order.shopify_order_id,
+                    staff_note=f"Cancelled in OMS: {order.cancel_reason}".strip().rstrip(":"),
+                )
+        except shopify_client.ShopifyAPIError as exc:
+            errors.append(str(exc))
+    return errors
+
+
+def push_order_edit_to_shopify(order, *, fields=(), items_changed=False, became_paid=False):
+    """Pushes an OMS Edit onto the Shopify order (see the block above).
+    `fields`: the order fields the edit changed. Returns what Shopify
+    refused, as messages (empty when all went through or there was nothing
+    to push). Never raises."""
+    if not order.shopify_order_id or getattr(order, "shopify_push_off", False):
+        return []
+    connection = ShopifyConnection.all_objects.filter(
+        organization_id=order.organization_id, is_connected=True, push_status_to_shopify=True
+    ).first()
+    if connection is None:
+        return []
+    fields = set(fields)
+    push_address = bool(fields & _PUSH_ADDRESS_FIELDS)
+    push_email = "customer_email" in fields
+    push_paid = became_paid and order.is_fully_prepaid
+    if not (push_address or push_email or items_changed or push_paid):
+        return []
+
+    args = (connection.shop_domain, connection.access_token, settings.SHOPIFY_API_VERSION)
+    try:
+        current = shopify_client.fetch_order_for_push(*args, order.shopify_order_id)
+    except shopify_client.ShopifyAPIError as exc:
+        return [str(exc)]
+    if current.get("cancelledAt"):
+        return []
+
+    previous_marker = (order.shopify_synced or {}).get("oms_push_upto")
+    _set_push_marker(order.pk, (timezone.now() + _PUSH_WINDOW).isoformat())
+    stamps, errors = [], []
+    try:
+        if push_address or push_email:
+            shipping = None
+            if push_address:
+                shipping = _shipping_address_for_push(order, fields, current.get("shippingAddress"))
+            try:
+                stamps.append(shopify_client.update_order_contact(
+                    *args, order.shopify_order_id,
+                    shipping_address=shipping, email=(order.customer_email or "") if push_email else None,
+                ))
+            except shopify_client.ShopifyAPIError as exc:
+                errors.append(str(exc))
+        if items_changed:
+            wanted = [
+                {"name": item.product_name, "sku": item.barcode or "", "quantity": item.quantity, "price": item.unit_price}
+                for item in OrderItem.all_objects.filter(order_id=order.id).order_by("created_at", "id")
+            ]
+            try:
+                stamps.append(shopify_client.edit_order_items(
+                    *args, order.shopify_order_id, wanted,
+                    currency=current.get("currencyCode") or "PKR", staff_note="Products edited in OMS",
+                ))
+            except shopify_client.ShopifyAPIError as exc:
+                errors.append(str(exc))
+        if push_paid and current.get("displayFinancialStatus") != "PAID":
+            try:
+                stamps.append(shopify_client.mark_order_paid(*args, order.shopify_order_id))
+            except shopify_client.ShopifyAPIError as exc:
+                errors.append(str(exc))
+    except Exception as exc:  # noqa: BLE001 - never raises
+        logger.exception("Shopify edit push crashed for order %s", order.order_number)
+        errors.append(str(exc))
+    finally:
+        stamps = [s for s in stamps if s]
+        _set_push_marker(order.pk, max(stamps, key=lambda s: parse_datetime(s)) if stamps else previous_marker)
     return errors
 
 
@@ -358,6 +556,23 @@ def _shopify_payment(shopify_order, money):
 # "taken from Shopify once". Matched on the organization's exact name.
 SHOPIFY_RESYNC_STORES = {"OMS Testing", "testing", "FynkTech App"}
 
+# Order-sync safety (user, 2026-12-12 - md-files/SHOPIFY_ORDER_SYNC_SAFETY_PLAN.md):
+# Shopify's app review store lost #1131-#1144 because every webhook moved
+# the sync bookmark (last_synced_at) to "now", past orders that never
+# arrived, and "Sync New Orders" only ever looks forward from it. So, on
+# EVERY store (user: "new orders sync wala all stores py b krdo"):
+# - a webhook never moves the bookmark; only a full / incremental sync
+#   does, to the time it STARTED (a custom range or gap backfill never) -
+#   run_shopify_sync, views.shopify_order_webhook;
+# - "Sync New Orders" looks SHOPIFY_SYNC_OVERLAP_HOURS back before it and
+#   fetches only the orders OMS doesn't have (views.ShopifySyncView.post).
+# An order already in OMS is never touched by it.
+# Only on these stores (matched on the organization's name, like the
+# resync switch - user: "baki stores ko nhi cherna"):
+# integrations/shopify_reconcile.py checks every few minutes for orders on
+# Shopify that OMS doesn't have, and brings them in.
+SHOPIFY_ORDER_CHECK_STORES = {"OMS Testing", "testing", "FynkTech App"}
+
 
 def shopify_resync_available(organization):
     return (organization.name or "").strip() in SHOPIFY_RESYNC_STORES
@@ -411,6 +626,34 @@ def _shopify_resync_on(organization_id):
     return bool(org and org.shopify_resync_orders and shopify_resync_available(org))
 
 
+def _follow_shopify_fulfillment(order, shopify_order):
+    """Resync stores only (_shopify_resync_on - OMS Testing, testing,
+    FynkTech App; user, 2026-12-12): the order's Fulfillment is what Shopify
+    says - fulfilled there -> Fulfilled, unfulfilled or its fulfillment
+    cancelled -> Unfulfilled - on every update, whatever the order's status,
+    so Shopify's app review sees the same on both sides. Only the
+    Fulfillment column changes, never the status.
+
+    Except an order OMS booked with a courier itself: its fulfillment was
+    pushed to Shopify (shopify_fulfillment_id), or it has a tracking number
+    no Shopify fulfillment ever carried. That keeps OMS's own Fulfillment
+    (oms.services.fulfillment_for, user 2026-11-19). A tracking number OMS
+    took from Shopify - even from a fulfillment since cancelled there -
+    doesn't count as OMS's booking."""
+    wanted = "fulfilled" if shopify_order.get("fulfillment_status") == "fulfilled" else "unfulfilled"
+    if order.fulfillment_status == wanted:
+        return
+    shopify_trackings = set()
+    for fulfillment in shopify_order.get("fulfillments") or []:
+        for number in [fulfillment.get("tracking_number"), *(fulfillment.get("tracking_numbers") or [])]:
+            if number:
+                shopify_trackings.add(_truncate(number, 100))
+    if order.shopify_fulfillment_id or (order.tracking_number and order.tracking_number not in shopify_trackings):
+        return
+    Order.all_objects.filter(pk=order.pk).update(fulfillment_status=wanted, updated_at=timezone.now())
+    order.fulfillment_status = wanted
+
+
 def start_full_order_sync(organization_id):
     """Starts a full Shopify order sync for the store in the background
     (the Shopify page's own sync, every order) - used when the super admin
@@ -456,7 +699,9 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
     CURRENT values are read (_current_shopify_order), and an update changes
     only what changed on Shopify since its last sync (Order.shopify_synced)
     - a field or the products OMS's team edited and Shopify didn't touch
-    stay as OMS has them (user, 2026-11-17)."""
+    stay as OMS has them (user, 2026-11-17). Its Fulfillment column follows
+    Shopify at every status, unless OMS booked it (_follow_shopify_fulfillment,
+    user 2026-12-12)."""
     from oms.services import WORKFLOW_CARD_STATUSES
 
     shopify_order_id = shopify_order["id"]
@@ -465,7 +710,11 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
     ).first()
     if existing is not None:
         before_booking = WORKFLOW_CARD_STATUSES["awaiting_confirmation"] | WORKFLOW_CARD_STATUSES["approved"]
-        if existing.status not in before_booking or not _shopify_resync_on(organization_id):
+        if existing.status not in before_booking:
+            if _shopify_resync_on(organization_id):
+                _follow_shopify_fulfillment(existing, shopify_order)
+            return existing, False
+        if not _shopify_resync_on(organization_id):
             return existing, False
     resync = _shopify_resync_on(organization_id)
     if resync:
@@ -526,8 +775,7 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
 
     order_number = shopify_order.get("name") or f"#{shopify_order.get('order_number', shopify_order_id)}"
 
-    shopify_created_at = shopify_order.get("created_at")
-    placed_at = parse_datetime(shopify_created_at) if shopify_created_at else None
+    placed_at = _shopify_placed_at(shopify_order)
 
     money = _shopify_money(shopify_order)
     payment = _shopify_payment(shopify_order, money)
@@ -618,6 +866,21 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
             k: v for k, v in update_fields.items() if synced_fields.get(k) != previous["fields"].get(k)
         }
     replace_items = previous.get("items") is None or previous["items"] != synced_items
+    # Shopify sending back what OMS itself just pushed there
+    # (push_order_edit_to_shopify): only the snapshot below is refreshed -
+    # OMS's own version of the order stays as it is.
+    if existing is not None and _is_oms_push_echo(previous, shopify_order):
+        update_fields = {}
+        replace_items = False
+    # A cancel on Shopify that OMS has already undone: the order was
+    # reverted from Cancelled in OMS after Shopify cancelled it (Shopify can
+    # never un-cancel). OMS's later decision stands - not cancelled again,
+    # no Shopify cancel reason on it (user, 2026-12-12).
+    shopify_cancel_undone = existing is not None and pipeline_status == "cancelled" and _cancel_reverted_in_oms(
+        existing, shopify_order
+    )
+    if shopify_cancel_undone:
+        update_fields.pop("cancel_reason", None)
 
     from oms.services import fulfillment_for
 
@@ -629,9 +892,14 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
         create_defaults={**shopify_fields, "status": pipeline_status, "fulfillment_status": fulfillment_for(pipeline_status, shopify_fields["tracking_number"])},
     )
     if resync:
-        Order.all_objects.filter(pk=order.pk).update(
-            shopify_synced={"fields": synced_fields, "items": synced_items}
-        )
+        # The push marker (oms_push_upto) is kept as the database has it
+        # now - a push may have set it while this payload was being read.
+        from django.db.models.expressions import RawSQL
+
+        Order.all_objects.filter(pk=order.pk).update(shopify_synced=RawSQL(
+            "%s::jsonb || jsonb_strip_nulls(jsonb_build_object('oms_push_upto', shopify_synced -> 'oms_push_upto'))",
+            [json.dumps({"fields": synced_fields, "items": synced_items})],
+        ))
 
     previous_status = order.status
 
@@ -640,8 +908,9 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
     # back onto one the team has already carried past this point.
     if not created and order.status not in TERMINAL_STATUSES:
         if pipeline_status == "cancelled":
-            order.status = "cancelled"
-            order.save(update_fields=["status", "updated_at"])
+            if not shopify_cancel_undone:
+                order.status = "cancelled"
+                order.save(update_fields=["status", "updated_at"])
         elif pipeline_status == "returned":
             # Applied from any non-terminal state, not just dispatched: on a
             # historical re-pull an order may still be sitting early in the
@@ -654,6 +923,11 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
             order.status = "delivered"
             order.delivered_at = order.delivered_at or timezone.now()
             order.save(update_fields=["status", "delivered_at", "updated_at"])
+
+    # After every save above - Order.save recomputes Fulfillment from the
+    # status - so Shopify's has the last word on the resync stores.
+    if resync:
+        _follow_shopify_fulfillment(order, shopify_order)
 
     # Part of the order's history on the Logs tabs - attributed to Shopify
     # by @audit_source.
@@ -750,6 +1024,26 @@ def _is_oms_manual(shopify_order):
     return _OMS_MANUAL_TAG in tags
 
 
+def _shopify_placed_at(shopify_order):
+    """The order's date in OMS (Order.placed_at): Shopify's created_at.
+    For an order made in OMS ("OMS Manual") whose form had an earlier
+    Order date, it is that date instead. create_order_on_shopify sends it
+    as processed_at, and created_at is only when it was keyed in (user,
+    2026-12-12: a manual order dated 10 Dec showed up as 12 Dec). Only an
+    earlier day counts, in UTC like the form's date, so a manual order
+    from before this fix, which sent today 00:00 UTC, keeps its exact
+    time."""
+    created = parse_datetime(shopify_order.get("created_at") or "")
+    if not _is_oms_manual(shopify_order):
+        return created
+    processed = parse_datetime(shopify_order.get("processed_at") or "")
+    if processed and created and processed.astimezone(datetime_timezone.utc).date() < created.astimezone(
+        datetime_timezone.utc
+    ).date():
+        return processed
+    return created
+
+
 def create_order_on_shopify(
     organization_id, *, customer_name, customer_phone, items, extra_fields=None, note="", actor_user_id=None
 ):
@@ -821,8 +1115,13 @@ def create_order_on_shopify(
                 ]
             if prepaid:
                 payload["transactions"] = [{"kind": "sale", "status": "success", "amount": str(total)}]
-            if extra.get("placed_at"):
-                payload["processed_at"] = extra["placed_at"].isoformat()
+            # The form's Order date (today by default, a UTC date like
+            # frontend's today()). Today: Shopify's own "now", to the
+            # second. An earlier day: sent as processed_at, which
+            # _shopify_placed_at takes as the order's date in OMS.
+            placed_at = extra.get("placed_at")
+            if placed_at and placed_at.astimezone(datetime_timezone.utc).date() < timezone.now().date():
+                payload["processed_at"] = placed_at.isoformat()
             if not payload["email"]:
                 del payload["email"]
             created = shopify_client.create_order(*args, payload)
@@ -2246,7 +2545,10 @@ def run_shopify_sync(organization_id, job_id, *, connection_id, created_at_min=N
         else:
             windows = [(created_at_min, created_at_max)]
 
-        if job.ranges:
+        # "Sync New Orders" too: its window reaches back past the bookmark
+        # (views.ShopifySyncView.post), so it takes only the orders OMS
+        # doesn't have - never touching one it has.
+        if job.ranges or job.mode == "incremental":
             # Backfill: resolve the exact ids we're missing first, so the
             # expensive per-order work covers only those - not every order
             # that happens to share a date with them.
@@ -2365,8 +2667,12 @@ def run_shopify_sync(organization_id, job_id, *, connection_id, created_at_min=N
         job.finished_at = timezone.now()
         job.save(update_fields=["status", "finished_at", "updated_at"])
 
-        connection.last_synced_at = timezone.now()
-        connection.save(update_fields=["last_synced_at"])
+        if job.mode in ("full", "incremental"):
+            # Only a sync that covered "up to now" moves the bookmark - and
+            # to when it started, so an order placed during a long run isn't
+            # jumped. A custom range / gap backfill covers a past window.
+            connection.last_synced_at = job.started_at
+            connection.save(update_fields=["last_synced_at"])
     except Exception as exc:  # noqa: BLE001 - unsupervised background thread, must not vanish silently
         job.status = "failed"
         job.error_message = str(exc)[:500]

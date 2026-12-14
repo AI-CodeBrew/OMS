@@ -29,6 +29,13 @@ primary_region = "sin"
   # Used to follow SMARTLANE_AUTO_POLL by default (settings.base) - set on
   # its own now that Smartlane polling is off.
   SHOPIFY_WEBHOOK_CHECK = "true"
+  # Automatic order check (integrations/shopify_reconcile.py) - only on the
+  # Shopify test / app-review stores OMS Testing, testing, FynkTech App
+  # (user, 2026-12-12): every 5 minutes, brings in orders from the last 3
+  # days that are on Shopify but not in OMS. "dry_run" = only logs them;
+  # "off" = stopped.
+  SHOPIFY_RECONCILE = "on"
+  SHOPIFY_RECONCILE_INTERVAL_SECONDS = "300"
   # One log line a minute on the database pool, and a warning when it's
   # full (core/pool_monitor.py - outage 2026-12-04).
   DB_POOL_MONITOR = "true"

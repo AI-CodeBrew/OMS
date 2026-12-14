@@ -3113,6 +3113,11 @@ def update_order_detail(order, *, fields, items=None):
         # Removing products (the bin in Edit) can't remove the last one -
         # cancel the order instead.
         raise InvalidTransition("An order needs at least one product - cancel the order instead.")
+    # What the edit changes goes onto the Shopify order too - any store
+    # with Status Push on (integrations.services.push_order_edit_to_shopify).
+    fields_before = {field: getattr(order, field) for field in fields}
+    paid_before = order.is_fully_prepaid
+    items_before = _items_for_push(order) if items is not None else None
     old_city = order.city
     for field, value in fields.items():
         setattr(order, field, value)
@@ -3149,6 +3154,18 @@ def update_order_detail(order, *, fields, items=None):
             order.amount_paid = paid_in_full
             order.save(update_fields=["amount_paid"])
 
+    try:
+        from integrations.shopify_push_queue import queue_order_edit_push
+
+        queue_order_edit_push(
+            order,
+            fields={field for field, old in fields_before.items() if getattr(order, field) != old},
+            items_changed=items_before is not None and _items_for_push(order) != items_before,
+            became_paid=not paid_before and order.is_fully_prepaid,
+        )
+    except Exception:
+        logger.exception("Couldn't queue the Shopify edit push for order %s", order.order_number)
+
     # Drops the store's cached Orders lists and patches its open tabs
     # (core/realtime.py) - without it an edit made elsewhere, e.g. from the
     # Dispatch Hub, kept showing the old values to the store.
@@ -3161,6 +3178,15 @@ def update_order_detail(order, *, fields, items=None):
         },
     )
     return order
+
+
+def _items_for_push(order):
+    """The order's products as a Shopify push compares them - name, SKU,
+    quantity, price - read fresh, not through a prefetch."""
+    return sorted(
+        (i.product_name, i.barcode or "", i.quantity, str(i.unit_price))
+        for i in OrderItem.all_objects.filter(order_id=order.id)
+    )
 
 
 def order_items_summary(order):

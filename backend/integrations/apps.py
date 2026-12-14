@@ -55,3 +55,11 @@ class IntegrationsConfig(AppConfig):
             from . import shopify_webhook_check
 
             shopify_webhook_check.start_background_check()
+
+        # The automatic order check on the Shopify test / app-review stores
+        # (integrations/shopify_reconcile.py) - off unless SHOPIFY_RECONCILE
+        # is dry_run / on.
+        if settings.SHOPIFY_RECONCILE in ("dry_run", "on"):
+            from . import shopify_reconcile
+
+            shopify_reconcile.start_background_check()

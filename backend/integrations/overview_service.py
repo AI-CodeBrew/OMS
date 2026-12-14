@@ -9,8 +9,11 @@ store, so the page stays fast as the store count grows. Never returns
 credentials, only whether a connection is live and what identifies it.
 """
 
+from django.db.models import Max
+
 from core.models import Organization
 from core.platform_service import get_platform_organization
+from oms.models import Order
 
 from . import oms_courier_service
 
@@ -46,13 +49,15 @@ def _by_org(queryset):
     return rows
 
 
-def _shopify(conn):
+def _shopify(conn, last_order_at=None):
     if conn is None:
         return None
     return {
         "connected": conn.is_connected,
         "label": conn.shop_domain,
-        "last_activity_at": _iso(conn.last_synced_at),
+        # A webhook no longer moves last_synced_at (only a sync does - user,
+        # 2026-12-12), so the newest order that came from Shopify counts too.
+        "last_activity_at": _iso(_latest(conn.last_synced_at, last_order_at)),
     }
 
 
@@ -132,6 +137,13 @@ def list_store_integrations():
     )
 
     shopify = _by_org(ShopifyConnection.all_objects.all())
+    # Newest order received from Shopify per store - one query for all.
+    shopify_last_order = dict(
+        Order.all_objects.filter(shopify_order_id__isnull=False)
+        .values("organization_id")
+        .annotate(last=Max("created_at"))
+        .values_list("organization_id", "last")
+    )
     smartlane = _by_org(
         SmartlaneConnection.all_objects.filter(kind=SmartlaneConnection.KIND_OWN)
     )
@@ -167,7 +179,7 @@ def list_store_integrations():
                 "is_manual_store": org.is_manual_store,
                 "modules": [m.module for m in org.modules.all() if m.is_enabled],
                 "integrations": {
-                    "shopify": _shopify(shopify.get(org.id)),
+                    "shopify": _shopify(shopify.get(org.id), shopify_last_order.get(org.id)),
                     "smartlane": _smartlane(smartlane.get(org.id)),
                     "oms_courier": _oms_courier(
                         oms_link.get(org.id), oms_conn.get(org.id),

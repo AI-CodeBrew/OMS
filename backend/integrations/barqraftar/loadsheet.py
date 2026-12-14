@@ -205,12 +205,15 @@ def build_html(*, account_number, customer_name="", rows=None, sections=None, ge
 </body></html>"""
 
 
-def render_pdf(html_doc, *, context="load sheet"):
+def render_pdf(html_doc, *, context="load sheet", landscape=False, page_numbers=False):
     """HTML -> PDF through barqraftar/pdf_worker.py in a subprocess (see that
-    file for why it can't run in-process under Daphne on Windows)."""
+    file for why it can't run in-process under Daphne on Windows).
+    landscape: A4 on its side; page_numbers: "Page 1 of 3" at each foot."""
     started = time.monotonic()
     worker = Path(__file__).with_name("pdf_worker.py")
-    payload = json.dumps({"html": html_doc, "context": context}).encode("utf-8")
+    payload = json.dumps(
+        {"html": html_doc, "context": context, "landscape": landscape, "page_numbers": page_numbers}
+    ).encode("utf-8")
     try:
         result = subprocess.run(
             [sys.executable, str(worker)], input=payload, capture_output=True, timeout=60,
