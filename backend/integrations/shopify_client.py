@@ -763,6 +763,28 @@ def fetch_order_for_push(shop_domain, access_token, api_version, shopify_order_i
     return order
 
 
+def fetch_orders_for_review(shop_domain, access_token, api_version, shopify_order_ids):
+    """Up to 20 orders as Shopify has them now, in one call - the Push to
+    Shopify list's "Shopify -> OMS" (integrations.shopify_order_push):
+    cancelled or not, paid or not, email, shipping address, products."""
+    data = graphql(
+        shop_domain, access_token, api_version,
+        """query($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on Order {
+              id cancelledAt displayFinancialStatus email
+              shippingAddress { firstName lastName address1 address2 city zip phone countryCodeV2 }
+              lineItems(first: 25) {
+                nodes { id quantity currentQuantity sku title variantTitle originalUnitPriceSet { shopMoney { amount } } }
+              }
+            }
+          }
+        }""",
+        {"ids": [_gid("Order", i) for i in shopify_order_ids]},
+    )
+    return [n for n in (data.get("nodes") or []) if n and n.get("id")]
+
+
 def update_order_contact(shop_domain, access_token, api_version, shopify_order_id, *, shipping_address=None, email=None):
     """orderUpdate - the shipping address (name, phone, address, city) and/or
     the email. Returns the order's updatedAt."""

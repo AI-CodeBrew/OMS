@@ -755,7 +755,7 @@ export default function IntegrationsPage() {
               />
               <FeatureToggle
                 title="Status Push to Shopify"
-                description="Push fulfillment/tracking + a status tag to Shopify as orders move through this system"
+                description="Push fulfillment/tracking + a status tag to Shopify as orders move through this system. Edits and cancels wait in Orders > Push to Shopify."
                 checked={connected ? status.push_status_to_shopify : false}
                 disabled={!connected}
                 onChange={onTogglePushStatus}

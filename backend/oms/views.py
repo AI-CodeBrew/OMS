@@ -931,6 +931,47 @@ class OrderViewSet(viewsets.ModelViewSet):
         )
         return Response(city_fixer.review(orders))
 
+    @action(detail=False, methods=["get"], url_path="shopify-pending")
+    def shopify_pending(self, request):
+        """GET - the Push to Shopify list: OMS edits and cancels not on
+        Shopify yet (integrations.shopify_order_push). count_only=1: just
+        {count, connected}, for the button. One store at a time - not the Dispatch Hub."""
+        from core.platform_service import is_platform_organization
+        from integrations import shopify_order_push
+
+        if is_platform_organization(request.organization_id):
+            return Response({"detail": "Open a store to push its orders to Shopify."}, status=status.HTTP_400_BAD_REQUEST)
+        if request.query_params.get("count_only"):
+            return Response({
+                "count": shopify_order_push.pending_count(request.organization_id),
+                "connected": shopify_order_push._connection(request.organization_id) is not None,
+            })
+        return Response(shopify_order_push.pending_order_changes(request.organization_id))
+
+    @action(detail=False, methods=["post"], url_path="shopify-push")
+    def shopify_push(self, request):
+        """POST {changes: [{id, lines: {line: rev}}]} - the ticked lines of
+        the Push to Shopify list, a few orders at a time. Answers {results}."""
+        from core.platform_service import is_platform_organization
+        from integrations import shopify_order_push
+
+        if is_platform_organization(request.organization_id):
+            return Response({"detail": "Open a store to push its orders to Shopify."}, status=status.HTTP_400_BAD_REQUEST)
+        changes = request.data.get("changes")
+        if not isinstance(changes, list) or not changes or not all(isinstance(c, dict) for c in changes):
+            return Response({"detail": "changes is required"}, status=status.HTTP_400_BAD_REQUEST)
+        if len(changes) > shopify_order_push.MAX_PER_PUSH:
+            return Response(
+                {"detail": f"Send at most {shopify_order_push.MAX_PER_PUSH} orders per request"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not all(isinstance(c.get("lines"), dict) for c in changes) or len(_valid_uuids([c.get("id") for c in changes])) != len(changes):
+            return Response({"detail": "Each change needs an order id and its lines"}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            return Response(shopify_order_push.push_order_changes(request.organization_id, changes))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
     @action(detail=False, methods=["post"], url_path="fix-city")
     def fix_city(self, request):
         """POST {fixes: [{order_id, city}]} - a person's picks in the popup

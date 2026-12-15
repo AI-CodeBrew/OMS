@@ -3,7 +3,7 @@ import logging
 import re
 import time
 import zoneinfo
-from datetime import timedelta
+from datetime import datetime, timedelta
 from datetime import timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation
 
@@ -113,10 +113,12 @@ def sync_order_to_shopify(order, *, with_events=True):
     args = (connection.shop_domain, connection.access_token, settings.SHOPIFY_API_VERSION)
     errors = []
 
-    # Cancelled in OMS, or its booking undone: Shopify too - only on a real
-    # status change (not "Push all statuses now").
+    # Its booking undone (or cancelled after booking): the Shopify
+    # fulfillment OMS made is cancelled - on a real status change; "Push all
+    # statuses now" does it itself. Cancelling the Shopify order waits in the
+    # Push to Shopify list (shopify_order_push).
     if with_events:
-        errors += _push_cancel_and_unbook(order, args)
+        errors += _push_unbook(order, args)
 
     if order.tracking_number and order.status in _SHOPIFY_FULFILLMENT_STATUSES and not order.shopify_fulfillment_id:
         try:
@@ -172,15 +174,17 @@ def sync_order_to_shopify(order, *, with_events=True):
 
 
 # --- OMS changes pushed onto the Shopify order (user, 2026-12-12) --------
-# "push to shopify should change what is changed in oms" - on every store
-# whose Status Push is on (user: "should also work for all stores if push is
-# on"):
+# "push to shopify should change what is changed in oms" (user, 2026-12-12):
 # - an Edit in OMS: customer name / phone / address / city / postal code /
 #   country (Shopify's shipping address), email, products (an order edit),
 #   and Prepaid or Paid -> marked paid on Shopify. Delivered never marks an
 #   order paid. Delivery charge and discounts stay OMS's own;
 # - cancelled in OMS -> cancelled on Shopify (back in stock, nobody emailed,
-#   nothing refunded); a booking undone -> its Shopify fulfillment cancelled.
+#   nothing refunded).
+# Edits and cancels wait in the Orders page's "Push to Shopify" list until
+# someone ticks and pushes them (user, 2026-12-15: "same as inventory push" -
+# integrations.shopify_order_push). A booking undone -> its Shopify
+# fulfillment cancelled straight away, like every other status push.
 # Shopify then sends the order back (orders/updated). That echo must not
 # put Shopify's version over OMS's - a custom item has no SKU, say - so a
 # push stamps the order's shopify_synced with "oms_push_upto" (Shopify's
@@ -200,7 +204,8 @@ def _shipping_address_for_push(order, fields, existing):
     with ONLY the fields the edit changed replaced - a store that doesn't
     pull Shopify's changes may have a newer address there than OMS has, and
     an OMS phone edit must not put OMS's old address back (user,
-    2026-12-12). An order with no address on Shopify gets OMS's whole one."""
+    2026-12-12). An order with no address on Shopify gets the picked fields
+    and OMS's country."""
     first, _, last = (order.customer_name or "").strip().partition(" ")
     country = (order.country or "").strip()
     code = _COUNTRY_CODES.get(country.lower()) or (country.upper() if len(country) == 2 else None)
@@ -215,7 +220,8 @@ def _shipping_address_for_push(order, fields, existing):
     }
     existing = existing or {}
     if not any(existing.get(k) for k in ("address1", "city", "firstName", "lastName", "phone")):
-        fields = set(from_oms)
+        # No address on Shopify yet: the fields picked, with OMS's country.
+        fields = set(fields) | {"country"}
     shipping = {
         "firstName": existing.get("firstName"),
         "lastName": existing.get("lastName"),
@@ -267,63 +273,66 @@ def _is_oms_push_echo(previous, shopify_order):
     return bool(upto and updated and updated <= upto)
 
 
-def _push_cancel_and_unbook(order, args):
+def _push_unbook(order, args):
+    """A booking undone in OMS (or the order cancelled after booking):
+    the fulfillment OMS made on Shopify is cancelled, so Shopify shows the
+    order Unfulfilled again."""
     from oms.services import UNFULFILLED_STATUSES
 
-    errors = []
-    if order.shopify_fulfillment_id and order.status in UNFULFILLED_STATUSES:
-        try:
-            shopify_client.cancel_fulfillment(*args, order.shopify_fulfillment_id)
-        except shopify_client.ShopifyAPIError as exc:
-            # Already cancelled on Shopify is what we wanted anyway.
-            if "already" not in str(exc).lower():
-                errors.append(str(exc))
-                return errors
-        order.shopify_fulfillment_id = None
-        Order.all_objects.filter(pk=order.pk).update(shopify_fulfillment_id=None)
-    if order.status == "cancelled":
-        try:
-            current = shopify_client.fetch_order_for_push(*args, order.shopify_order_id)
-            if not current.get("cancelledAt"):
-                shopify_client.cancel_order(
-                    *args, order.shopify_order_id,
-                    staff_note=f"Cancelled in OMS: {order.cancel_reason}".strip().rstrip(":"),
-                )
-        except shopify_client.ShopifyAPIError as exc:
-            errors.append(str(exc))
+    if not (order.shopify_fulfillment_id and order.status in UNFULFILLED_STATUSES):
+        return []
+    try:
+        shopify_client.cancel_fulfillment(*args, order.shopify_fulfillment_id)
+    except shopify_client.ShopifyAPIError as exc:
+        # Already cancelled on Shopify is what we wanted anyway.
+        if "already" not in str(exc).lower():
+            return [str(exc)]
+    order.shopify_fulfillment_id = None
+    Order.all_objects.filter(pk=order.pk).update(shopify_fulfillment_id=None)
+    return []
+
+
+def _push_cancel_and_unbook(order, args):
+    """Cancelled in OMS -> cancelled on Shopify (its OMS fulfillment first).
+    Only from the Push to Shopify list (shopify_order_push)."""
+    errors = _push_unbook(order, args)
+    if errors or order.status != "cancelled":
+        return errors
+    try:
+        current = shopify_client.fetch_order_for_push(*args, order.shopify_order_id)
+        if not current.get("cancelledAt"):
+            shopify_client.cancel_order(
+                *args, order.shopify_order_id,
+                staff_note=f"Cancelled in OMS: {order.cancel_reason}".strip().rstrip(":"),
+            )
+    except shopify_client.ShopifyAPIError as exc:
+        errors.append(str(exc))
     return errors
 
 
-def push_order_edit_to_shopify(order, *, fields=(), items_changed=False, became_paid=False):
-    """Pushes an OMS Edit onto the Shopify order (see the block above).
-    `fields`: the order fields the edit changed. Returns what Shopify
-    refused, as messages (empty when all went through or there was nothing
-    to push). Never raises."""
-    if not order.shopify_order_id or getattr(order, "shopify_push_off", False):
-        return []
-    connection = ShopifyConnection.all_objects.filter(
-        organization_id=order.organization_id, is_connected=True, push_status_to_shopify=True
-    ).first()
-    if connection is None:
-        return []
+def push_order_edit(order, connection, *, fields=(), items=False, paid=False):
+    """Sends these parts of an OMS Edit to the Shopify order - `fields` (its
+    shipping address / email), `items` (products), `paid` (mark as paid) -
+    for the Push to Shopify list (shopify_order_push.push_order_changes).
+    Returns (done, errors): the parts Shopify now has (or that have nothing
+    left to send - already paid there, say), and what Shopify refused. A
+    cancelled Shopify order can't be edited: every part counts as done.
+    Never raises."""
     fields = set(fields)
     push_address = bool(fields & _PUSH_ADDRESS_FIELDS)
     push_email = "customer_email" in fields
-    push_paid = became_paid and order.is_fully_prepaid
-    if not (push_address or push_email or items_changed or push_paid):
-        return []
-
     args = (connection.shop_domain, connection.access_token, settings.SHOPIFY_API_VERSION)
+    done, errors = set(), []
     try:
         current = shopify_client.fetch_order_for_push(*args, order.shopify_order_id)
     except shopify_client.ShopifyAPIError as exc:
-        return [str(exc)]
+        return done, [str(exc)]
     if current.get("cancelledAt"):
-        return []
+        return fields | ({"items"} if items else set()) | ({"paid"} if paid else set()), []
 
     previous_marker = (order.shopify_synced or {}).get("oms_push_upto")
     _set_push_marker(order.pk, (timezone.now() + _PUSH_WINDOW).isoformat())
-    stamps, errors = [], []
+    stamps = []
     try:
         if push_address or push_email:
             shipping = None
@@ -334,9 +343,10 @@ def push_order_edit_to_shopify(order, *, fields=(), items_changed=False, became_
                     *args, order.shopify_order_id,
                     shipping_address=shipping, email=(order.customer_email or "") if push_email else None,
                 ))
+                done |= fields & (_PUSH_ADDRESS_FIELDS | {"customer_email"})
             except shopify_client.ShopifyAPIError as exc:
                 errors.append(str(exc))
-        if items_changed:
+        if items:
             wanted = [
                 {"name": item.product_name, "sku": item.barcode or "", "quantity": item.quantity, "price": item.unit_price}
                 for item in OrderItem.all_objects.filter(order_id=order.id).order_by("created_at", "id")
@@ -346,44 +356,67 @@ def push_order_edit_to_shopify(order, *, fields=(), items_changed=False, became_
                     *args, order.shopify_order_id, wanted,
                     currency=current.get("currencyCode") or "PKR", staff_note="Products edited in OMS",
                 ))
+                done.add("items")
             except shopify_client.ShopifyAPIError as exc:
                 errors.append(str(exc))
-        if push_paid and current.get("displayFinancialStatus") != "PAID":
-            try:
-                stamps.append(shopify_client.mark_order_paid(*args, order.shopify_order_id))
-            except shopify_client.ShopifyAPIError as exc:
-                errors.append(str(exc))
+        if paid:
+            if order.is_fully_prepaid and current.get("displayFinancialStatus") != "PAID":
+                try:
+                    stamps.append(shopify_client.mark_order_paid(*args, order.shopify_order_id))
+                    done.add("paid")
+                except shopify_client.ShopifyAPIError as exc:
+                    errors.append(str(exc))
+            else:
+                done.add("paid")  # paid there already, or no longer paid in OMS
     except Exception as exc:  # noqa: BLE001 - never raises
         logger.exception("Shopify edit push crashed for order %s", order.order_number)
         errors.append(str(exc))
     finally:
         stamps = [s for s in stamps if s]
         _set_push_marker(order.pk, max(stamps, key=lambda s: parse_datetime(s)) if stamps else previous_marker)
-    return errors
+    return done, errors
 
 
 # The statuses "Push all statuses now" sends - each carries a Shopify tag or
 # a fulfillment (sync_order_to_shopify).
 _PUSHABLE_STATUSES = set(_SHOPIFY_STATUS_TAGS) | _SHOPIFY_FULFILLMENT_STATUSES
+# Cancelled orders whose OMS fulfillment "Push all statuses now" takes off
+# Shopify: cancelled from here on (Fly v205, when OMS started doing it on
+# every cancel) - an older cancel's fulfillment is left as it is.
+CANCEL_PUSH_LIVE_SINCE = datetime(2026, 12, 14, 13, 37, tzinfo=datetime_timezone.utc)
 
 
 def push_statuses_to_shopify(organization_id, *, after="", limit=10):
     """One batch of the Shopify page's "Push all statuses now": what
     sync_order_to_shopify sends on every status change, for orders that
-    reached their status before Status Push was turned on. The page calls
-    this again with `next` (the batch's last order id) until it's None.
+    reached their status before Status Push was turned on (or that Shopify
+    refused then) - fulfillment + tracking, the status tag, and an undone
+    booking's fulfillment cancelled. Edits and cancels are the Orders page's
+    Push to Shopify list (shopify_order_push), not this. The page calls this
+    again with `next` (the batch's last order id) until it's None.
 
     No Delivery-status events: on old orders those could set off Shopify's
     "out for delivery" / "delivered" emails to customers. The fulfillment
     itself is created without notifying anyone (shopify_client.
     create_fulfillment), and the status tag shows where each order is.
     Shopify's ~2 requests/second limit is waited out rather than failed."""
+    from oms.models import OrderStatusEvent
+    from oms.services import UNFULFILLED_STATUSES
+
+    recent_cancels = set(
+        OrderStatusEvent.all_objects.filter(
+            organization_id=organization_id, to_status="cancelled", created_at__gte=CANCEL_PUSH_LIVE_SINCE
+        ).values_list("order_id", flat=True)
+    )
     orders = (
         Order.all_objects.filter(
             organization_id=organization_id,
             shopify_order_id__isnull=False,
-            status__in=_PUSHABLE_STATUSES,
             shopify_push_off=False,  # marked never to be pushed
+        )
+        .filter(
+            Q(status__in=_PUSHABLE_STATUSES)
+            | Q(shopify_fulfillment_id__isnull=False, status__in=UNFULFILLED_STATUSES - {"cancelled"})
         )
         .select_related("courier")
         .order_by("id")
@@ -393,10 +426,18 @@ def push_statuses_to_shopify(organization_id, *, after="", limit=10):
         orders = orders.filter(id__gt=after)
     batch = list(orders[:limit])
 
+    connection = ShopifyConnection.all_objects.filter(
+        organization_id=organization_id, is_connected=True, push_status_to_shopify=True
+    ).first()
+    args = connection and (connection.shop_domain, connection.access_token, settings.SHOPIFY_API_VERSION)
     failed = []
     with shopify_client.wait_out_rate_limits():
         for order in batch:
-            errors = sync_order_to_shopify(order, with_events=False)
+            errors = []
+            if order.status in _PUSHABLE_STATUSES:
+                errors += sync_order_to_shopify(order, with_events=False)
+            if args and (order.status != "cancelled" or order.id in recent_cancels):
+                errors += _push_unbook(order, args)
             if errors:
                 failed.append(f"{order.order_number}: {errors[0][:200]}")
     return {
@@ -867,7 +908,7 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
         }
     replace_items = previous.get("items") is None or previous["items"] != synced_items
     # Shopify sending back what OMS itself just pushed there
-    # (push_order_edit_to_shopify): only the snapshot below is refreshed -
+    # (push_order_edit): only the snapshot below is refreshed -
     # OMS's own version of the order stays as it is.
     if existing is not None and _is_oms_push_echo(previous, shopify_order):
         update_fields = {}
@@ -896,8 +937,11 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
         # now - a push may have set it while this payload was being read.
         from django.db.models.expressions import RawSQL
 
+        # The push marker and what waits in the Push to Shopify list
+        # (pending_push - shopify_order_push) are OMS's own, not Shopify's: kept.
         Order.all_objects.filter(pk=order.pk).update(shopify_synced=RawSQL(
-            "%s::jsonb || jsonb_strip_nulls(jsonb_build_object('oms_push_upto', shopify_synced -> 'oms_push_upto'))",
+            "%s::jsonb || jsonb_strip_nulls(jsonb_build_object("
+            "'oms_push_upto', shopify_synced -> 'oms_push_upto', 'pending_push', shopify_synced -> 'pending_push'))",
             [json.dumps({"fields": synced_fields, "items": synced_items})],
         ))
 

@@ -110,6 +110,9 @@ const ScanPackModal = dynamic(() => import("../../../components/orders/ScanPackM
 const FixCitiesModal = dynamic(() => import("../../../components/orders/FixCitiesModal"), {
   ssr: false,
 });
+const OrderShopifyPushModal = dynamic(() => import("../../../components/orders/OrderShopifyPushModal"), {
+  ssr: false,
+});
 const CustomerProfileModal = dynamic(() => import("../../../components/customers/CustomerProfileModal"), {
   ssr: false,
 });
@@ -348,6 +351,12 @@ export default function OrdersPage() {
   const [recreateFrom, setRecreateFrom] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [importOrdersOpen, setImportOrdersOpen] = useState(false);
+  // Push to Shopify - OMS edits / cancels waiting for Shopify: {count, connected}.
+  const [shopifyPending, setShopifyPending] = useState(null);
+  const [shopifyPushOpen, setShopifyPushOpen] = useState(false);
+  // Set further down (it needs the page's access); an order change refreshes
+  // the button's number through it.
+  const refreshShopifyPending = useRef(() => {});
   const [hubStoreOptions, setHubStoreOptions] = useState(null);
   // This store is on the Dispatch Hub, so it may send orders to FynkTech to ship.
   const [inDispatchHub, setInDispatchHub] = useState(false);
@@ -546,6 +555,7 @@ export default function OrdersPage() {
 
   const reloadAfterChange = useCallback(() => {
     invalidateViewCache();
+    refreshShopifyPending.current();
     return load({ force: true });
   }, [load]);
 
@@ -782,6 +792,19 @@ export default function OrdersPage() {
   // opened from it; changes are made from the order's own status card.
   // A role with Read only on this page can't change anything anywhere here.
   const { canWrite: canEditOrders } = usePageAccess("oms.orders");
+  // One store's own orders only - not the Dispatch Hub or an org's All stores.
+  const showShopifyPush = canEditOrders && !user?.isDispatchHub && !user?.isOrgAllStores;
+  const loadShopifyPending = useCallback(() => {
+    if (!showShopifyPush) return;
+    ordersService
+      .shopifyPending({ countOnly: true })
+      .then(setShopifyPending)
+      .catch(() => {});
+  }, [showShopifyPush]);
+  refreshShopifyPending.current = loadShopifyPending;
+  useEffect(() => {
+    loadShopifyPending();
+  }, [loadShopifyPending]);
   const viewOnly = activeStatus === "all" || !canEditOrders;
 
   // Fix Cities sits on the Awaiting Confirmation card (and its own
@@ -1319,6 +1342,27 @@ export default function OrdersPage() {
               Import
             </Button>
           )}
+          {showShopifyPush && (shopifyPending?.connected || shopifyPending?.count > 0) ? (
+            <Button
+              variant="secondary"
+              onClick={() => setShopifyPushOpen(true)}
+              disabled={!shopifyPending?.count}
+              title={
+                shopifyPending?.count
+                  ? `${shopifyPending.count} ${
+                      shopifyPending.count === 1 ? "order has" : "orders have"
+                    } edits or cancels not yet on Shopify`
+                  : "Every edit and cancel made here is on Shopify"
+              }
+            >
+              Push to Shopify
+              {shopifyPending?.count > 0 ? (
+                <span className="ml-1.5 rounded-full bg-brand-800 px-1.5 text-[11px] font-semibold leading-5 text-white">
+                  {shopifyPending.count}
+                </span>
+              ) : null}
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -1624,6 +1668,14 @@ export default function OrdersPage() {
         onOrderChanged={reloadAfterChange}
       />
       <ScanPackModal open={scanOpen} onClose={() => setScanOpen(false)} onPacked={reloadAfterChange} />
+      <OrderShopifyPushModal
+        open={shopifyPushOpen}
+        onClose={() => {
+          setShopifyPushOpen(false);
+          loadShopifyPending();
+        }}
+        onPushed={loadShopifyPending}
+      />
       <FixCitiesModal
         request={fixCitiesRequest}
         onClose={() => {

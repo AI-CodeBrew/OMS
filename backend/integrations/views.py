@@ -691,7 +691,7 @@ def _mark_stale_job_failed(job):
 
 
 class ShopifyPushStatusesView(APIView):
-    """One batch of "Push all statuses now" (services.push_statuses_to_
+    """One batch of "Push all changes now" (services.push_statuses_to_
     shopify). The page posts {after: <the previous batch's next>} until next
     comes back null - batches small enough to finish inside one request,
     with no job left behind on the server to track or clean up."""

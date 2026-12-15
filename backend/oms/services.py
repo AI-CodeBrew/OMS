@@ -477,6 +477,15 @@ def _apply_transition(order, to_status, *, actor_user_id=None, note="", extra_fi
         )
     except Exception:
         pass
+    # Cancelled in OMS: "Cancel the order" waits in the Orders page's Push to
+    # Shopify list; a Revert takes it out again (integrations.shopify_order_push).
+    if order.shopify_order_id and "cancelled" in (from_status, to_status) and from_status != to_status:
+        try:
+            from integrations.shopify_order_push import note_oms_status
+
+            note_oms_status(order, from_status, to_status)
+        except Exception:
+            logger.exception("Couldn't update the Push to Shopify list for order %s", order.order_number)
     # Shopify is updated in the background once this commits (it used to
     # hold every booking up by ~8s) - integrations.shopify_push_queue. A
     # push Shopify refuses is still logged and lands in the audit log.
@@ -3155,16 +3164,19 @@ def update_order_detail(order, *, fields, items=None):
             order.save(update_fields=["amount_paid"])
 
     try:
-        from integrations.shopify_push_queue import queue_order_edit_push
+        # Into the Orders page's Push to Shopify list - nothing is sent until
+        # someone ticks and pushes it (user, 2026-12-15:
+        # integrations.shopify_order_push).
+        from integrations.shopify_order_push import note_oms_edit
 
-        queue_order_edit_push(
+        note_oms_edit(
             order,
             fields={field for field, old in fields_before.items() if getattr(order, field) != old},
             items_changed=items_before is not None and _items_for_push(order) != items_before,
             became_paid=not paid_before and order.is_fully_prepaid,
         )
     except Exception:
-        logger.exception("Couldn't queue the Shopify edit push for order %s", order.order_number)
+        logger.exception("Couldn't add order %s's edit to the Push to Shopify list", order.order_number)
 
     # Drops the store's cached Orders lists and patches its open tabs
     # (core/realtime.py) - without it an edit made elsewhere, e.g. from the

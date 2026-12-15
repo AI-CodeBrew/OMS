@@ -102,6 +102,10 @@ export const API_ENDPOINTS = {
     orderFixCities: "/api/oms/orders/fix-cities/",
     orderFixCitiesReview: "/api/oms/orders/fix-cities/review/",
     orderFixCity: "/api/oms/orders/fix-city/",
+    // Push to Shopify list - OMS edits / cancels waiting for Shopify
+    // (backend integrations.shopify_order_push).
+    orderShopifyPending: "/api/oms/orders/shopify-pending/",
+    orderShopifyPush: "/api/oms/orders/shopify-push/",
     orderUndoCityFix: "/api/oms/orders/undo-city-fix/",
     orderStoreOptions: "/api/oms/orders/store-options/",
     orderProductLookup: "/api/oms/orders/product-lookup/",

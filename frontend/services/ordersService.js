@@ -261,6 +261,25 @@ class OrdersService {
     return data;
   }
 
+  // Push to Shopify: the list of OMS edits / cancels not on Shopify yet -
+  // {live, live_error, connected, total, orders: [{id, order_number, error,
+  // lines: [{key, label, oms, shopify, rev}]}]}; countOnly - {count, connected}.
+  async shopifyPending({ countOnly = false } = {}) {
+    const response = await fetch(
+      `${apiConfig.baseUrl}${API_ENDPOINTS.oms.orderShopifyPending}${countOnly ? "?count_only=1" : ""}`,
+      { headers: authService.getAuthHeaders() }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || "Failed to load the changes waiting for Shopify");
+    return data;
+  }
+
+  // The ticked lines: [{id, lines: {key: rev}}], at most 5 orders a call.
+  // Answers {results: [{id, order_number, success, pushed, errors}]}.
+  async pushToShopify(changes) {
+    return this._postJson(API_ENDPOINTS.oms.orderShopifyPush, { changes }, "Push to Shopify failed");
+  }
+
   // fixes: [{order_id, city}] - a person's picks. Answers {results}.
   async fixCity(fixes) {
     return this._postJson(API_ENDPOINTS.oms.orderFixCity, { fixes }, "Could not fix the city");
