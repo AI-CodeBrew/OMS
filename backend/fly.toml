@@ -29,6 +29,11 @@ primary_region = "sin"
   # Used to follow SMARTLANE_AUTO_POLL by default (settings.base) - set on
   # its own now that Smartlane polling is off.
   SHOPIFY_WEBHOOK_CHECK = "true"
+  # Keeps alive the refresh token of the stores whose 1-hour Shopify token
+  # OMS renews itself (integrations/shopify_token.py - Saamano): every 12 h
+  # it renews one with under 30 days left. Same reason as just above for
+  # setting it here. Renewing when a call needs it works either way.
+  SHOPIFY_TOKEN_KEEPALIVE = "true"
   # Automatic order check (integrations/shopify_reconcile.py) - only on the
   # Shopify test / app-review stores OMS Testing, testing, FynkTech App
   # (user, 2026-12-12): every 5 minutes, brings in orders from the last 3
