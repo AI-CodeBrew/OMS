@@ -56,6 +56,13 @@ class IntegrationsConfig(AppConfig):
 
             shopify_webhook_check.start_background_check()
 
+        # Keeps alive the refresh token of the stores whose 1-hour token OMS
+        # renews itself (integrations/shopify_token.py).
+        if settings.SHOPIFY_TOKEN_KEEPALIVE:
+            from . import shopify_token
+
+            shopify_token.start_background_keepalive()
+
         # The automatic order check on the Shopify test / app-review stores
         # (integrations/shopify_reconcile.py) - off unless SHOPIFY_RECONCILE
         # is dry_run / on.

@@ -340,6 +340,14 @@ class ShopifyConnection(TenantScopedModel):
     # can actually be unregistered again when the user turns this off -
     # without this there'd be no way to find them to delete.
     webhook_ids = models.JSONField(default=list, blank=True)
+    # A store whose 1-hour token OMS renews itself (integrations.
+    # shopify_token): its own Shopify app's client id, refresh token and
+    # expiry times. NULL for every other store - the FynkTech AI connector's
+    # stores included: the connector keeps its own refresh_token /
+    # access_token_expires_at columns on this table (not in this model, never
+    # touched by OMS). Nullable with no default, so the connector's own
+    # INSERT (an explicit column list) keeps working.
+    oms_token_renewal = models.JSONField(null=True, blank=True, default=None)
 
     class Meta:
         db_table = '"integrations"."shopify_connections"'

@@ -1,9 +1,15 @@
 import contextvars
+import logging
 import re
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 import requests
+
+logger = logging.getLogger(__name__)
+
+_TOKEN_HEADER = "X-Shopify-Access-Token"
 
 
 class ShopifyAPIError(Exception):
@@ -12,6 +18,39 @@ class ShopifyAPIError(Exception):
 
 def _base_url(shop_domain, api_version):
     return f"https://{shop_domain}/admin/api/{api_version}"
+
+
+def _http(method, url, **kwargs):
+    """requests.request for every Shopify Admin call in this module. A store
+    whose 1-hour token OMS renews itself (integrations.shopify_token) gets a
+    live token: swapped in before the call when it's about to run out, and
+    renewed + tried once more when Shopify answers 401. Every other store's
+    token - the FynkTech AI connector's included - goes through untouched,
+    and if the renewal check itself fails the call goes ahead as it was."""
+    token = (kwargs.get("headers") or {}).get(_TOKEN_HEADER)
+    shop_domain = urlsplit(url).hostname if token else None
+    if shop_domain:
+        from . import shopify_token
+
+        try:
+            live = shopify_token.usable_token(shop_domain, token)
+        except Exception:  # noqa: BLE001 - never stops the call itself
+            logger.exception("shopify token check failed for %s", shop_domain)
+            live = token
+        if live != token:
+            kwargs["headers"] = {**kwargs["headers"], _TOKEN_HEADER: live}
+            token = live
+    resp = requests.request(method, url, **kwargs)
+    if resp.status_code == 401 and shop_domain:
+        try:
+            retry = shopify_token.after_unauthorized(shop_domain, token)
+        except Exception:  # noqa: BLE001
+            logger.exception("shopify token renewal after 401 failed for %s", shop_domain)
+            retry = None
+        if retry and retry != token:
+            kwargs["headers"] = {**kwargs["headers"], _TOKEN_HEADER: retry}
+            resp = requests.request(method, url, **kwargs)
+    return resp
 
 
 # Set inside wait_out_rate_limits(). The status-push writes below normally
@@ -36,7 +75,7 @@ def _send(method, url, **kwargs):
     way _get_with_backoff does for the order scans."""
     tries = 5 if _wait_out_rate_limits.get() else 1
     for attempt in range(tries):
-        resp = requests.request(method, url, timeout=15, **kwargs)
+        resp = _http(method, url, timeout=15, **kwargs)
         if resp.status_code != 429 or attempt == tries - 1:
             return resp
         time.sleep(float(resp.headers.get("Retry-After", 2)))
@@ -45,7 +84,7 @@ def _send(method, url, **kwargs):
 
 def fetch_shop_info(shop_domain, access_token, api_version):
     url = f"{_base_url(shop_domain, api_version)}/shop.json"
-    resp = requests.get(url, headers={"X-Shopify-Access-Token": access_token}, timeout=15)
+    resp = _http("GET", url, headers={"X-Shopify-Access-Token": access_token}, timeout=15)
     if not resp.ok:
         raise ShopifyAPIError(f"Failed to fetch shop info: {resp.status_code} {resp.text}")
     return resp.json()["shop"]
@@ -55,7 +94,7 @@ def register_webhook(shop_domain, access_token, api_version, topic, address):
     url = f"{_base_url(shop_domain, api_version)}/webhooks.json"
     headers = {"X-Shopify-Access-Token": access_token, "Content-Type": "application/json"}
     payload = {"webhook": {"topic": topic, "address": address, "format": "json"}}
-    resp = requests.post(url, json=payload, headers=headers, timeout=15)
+    resp = _http("POST", url, json=payload, headers=headers, timeout=15)
     if not resp.ok:
         raise ShopifyAPIError(f"Failed to register webhook {topic}: {resp.status_code} {resp.text}")
     return resp.json()["webhook"]
@@ -68,8 +107,8 @@ def list_webhooks(shop_domain, access_token, api_version):
     ("address ... has already been taken") rather than treating it as a
     no-op."""
     url = f"{_base_url(shop_domain, api_version)}/webhooks.json"
-    resp = requests.get(
-        url, headers={"X-Shopify-Access-Token": access_token}, params={"limit": 250}, timeout=15
+    resp = _http(
+        "GET", url, headers={"X-Shopify-Access-Token": access_token}, params={"limit": 250}, timeout=15
     )
     if not resp.ok:
         raise ShopifyAPIError(f"Failed to list webhooks: {resp.status_code} {resp.text}")
@@ -78,7 +117,7 @@ def list_webhooks(shop_domain, access_token, api_version):
 
 def unregister_webhook(shop_domain, access_token, api_version, webhook_id):
     url = f"{_base_url(shop_domain, api_version)}/webhooks/{webhook_id}.json"
-    resp = requests.delete(url, headers={"X-Shopify-Access-Token": access_token}, timeout=15)
+    resp = _http("DELETE", url, headers={"X-Shopify-Access-Token": access_token}, timeout=15)
     # 404 means it's already gone (e.g. deleted from the Shopify side) -
     # that still counts as "successfully unregistered" for our purposes.
     if not resp.ok and resp.status_code != 404:
@@ -191,7 +230,7 @@ def fetch_order_count(shop_domain, access_token, api_version, *, created_at_min=
     # backs off on 429 the same way iter_order_pages does rather than
     # failing the whole scan on one throttled request.
     for _attempt in range(5):
-        resp = requests.get(url, headers=headers, params=params, timeout=15)
+        resp = _http("GET", url, headers=headers, params=params, timeout=15)
         if resp.status_code != 429:
             break
         time.sleep(float(resp.headers.get("Retry-After", 2)))
@@ -213,7 +252,7 @@ def fetch_earliest_order_date(shop_domain, access_token, api_version):
     url = f"{_base_url(shop_domain, api_version)}/orders.json"
     headers = {"X-Shopify-Access-Token": access_token}
     params = {"status": "any", "limit": 1, "order": "created_at asc"}
-    resp = requests.get(url, headers=headers, params=params, timeout=15)
+    resp = _http("GET", url, headers=headers, params=params, timeout=15)
     if not resp.ok:
         raise ShopifyAPIError(f"Failed to fetch earliest order: {resp.status_code} {resp.text}")
     orders = resp.json().get("orders", [])
@@ -228,7 +267,7 @@ def _get_with_backoff(url, headers, params):
     backfill scan will hit that, and one throttled response should pause
     rather than abort the run."""
     for _attempt in range(5):
-        resp = requests.get(url, headers=headers, params=params, timeout=30)
+        resp = _http("GET", url, headers=headers, params=params, timeout=30)
         if resp.status_code != 429:
             return resp
         time.sleep(float(resp.headers.get("Retry-After", 2)))
@@ -363,7 +402,7 @@ def iter_order_pages(
         # 429 back. Respect Retry-After and back off instead of aborting
         # the whole sync partway through.
         for attempt in range(5):
-            resp = requests.get(url, headers=headers, params=query, timeout=30)
+            resp = _http("GET", url, headers=headers, params=query, timeout=30)
             if resp.status_code != 429:
                 break
             time.sleep(float(resp.headers.get("Retry-After", 2)))

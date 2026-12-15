@@ -361,6 +361,15 @@ SHOPIFY_WEBHOOK_CHECK = (
     env("SHOPIFY_WEBHOOK_CHECK", default="true" if SMARTLANE_AUTO_POLL else "false").lower() == "true"
 )
 SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS = int(env("SHOPIFY_WEBHOOK_CHECK_INTERVAL_SECONDS", default="300"))
+# Keeps the refresh token alive on the stores whose 1-hour token OMS renews
+# itself (integrations/shopify_token.py) - renews one with under 30 days
+# left. On wherever the courier pollers are (the real server) unless set;
+# off locally. Renewing when a call needs it works either way.
+SHOPIFY_TOKEN_KEEPALIVE = (
+    env("SHOPIFY_TOKEN_KEEPALIVE", default="true" if SMARTLANE_AUTO_POLL else "false").lower() == "true"
+)
+SHOPIFY_TOKEN_KEEPALIVE_INTERVAL_SECONDS = int(env("SHOPIFY_TOKEN_KEEPALIVE_INTERVAL_SECONDS", default="43200"))
+SHOPIFY_TOKEN_KEEPALIVE_START_DELAY_SECONDS = int(env("SHOPIFY_TOKEN_KEEPALIVE_START_DELAY_SECONDS", default="300"))
 # Order-sync safety for the Shopify test / app-review stores only
 # (services.SHOPIFY_ORDER_CHECK_STORES - md-files/SHOPIFY_ORDER_SYNC_SAFETY_PLAN.md).
 # "Sync New Orders" there looks this far back before its bookmark and

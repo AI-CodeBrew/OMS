@@ -385,6 +385,20 @@ _PUSHABLE_STATUSES = set(_SHOPIFY_STATUS_TAGS) | _SHOPIFY_FULFILLMENT_STATUSES
 # every cancel) - an older cancel's fulfillment is left as it is.
 CANCEL_PUSH_LIVE_SINCE = datetime(2026, 12, 14, 13, 37, tzinfo=datetime_timezone.utc)
 
+# Shopify lets an app open (and change) only the orders placed in the last
+# 60 days, unless its token has read_all_orders - an older one answers 404
+# "Not Found" (Playback, 2026-12-15: 179 of 399 failed, every one older).
+# User, 2026-12-15: "just filter if selected and last 60 days" - "Push all
+# statuses now" and the Push to Shopify list leave older orders out.
+SHOPIFY_ORDER_WINDOW = timedelta(days=60)
+
+
+def in_shopify_window():
+    """Q for orders Shopify still opens: placed in the last 60 days (an
+    order with no placed_at by when it was made in OMS)."""
+    cut = timezone.now() - SHOPIFY_ORDER_WINDOW
+    return Q(placed_at__gte=cut) | Q(placed_at__isnull=True, created_at__gte=cut)
+
 
 def push_statuses_to_shopify(organization_id, *, after="", limit=10):
     """One batch of the Shopify page's "Push all statuses now": what
@@ -392,8 +406,10 @@ def push_statuses_to_shopify(organization_id, *, after="", limit=10):
     reached their status before Status Push was turned on (or that Shopify
     refused then) - fulfillment + tracking, the status tag, and an undone
     booking's fulfillment cancelled. Edits and cancels are the Orders page's
-    Push to Shopify list (shopify_order_push), not this. The page calls this
-    again with `next` (the batch's last order id) until it's None.
+    Push to Shopify list (shopify_order_push), not this. Only orders placed
+    in the last 60 days (in_shopify_window) - Shopify won't open older ones.
+    The page calls this again with `next` (the batch's last order id) until
+    it's None.
 
     No Delivery-status events: on old orders those could set off Shopify's
     "out for delivery" / "delivered" emails to customers. The fulfillment
@@ -414,6 +430,7 @@ def push_statuses_to_shopify(organization_id, *, after="", limit=10):
             shopify_order_id__isnull=False,
             shopify_push_off=False,  # marked never to be pushed
         )
+        .filter(in_shopify_window())
         .filter(
             Q(status__in=_PUSHABLE_STATUSES)
             | Q(shopify_fulfillment_id__isnull=False, status__in=UNFULFILLED_STATUSES - {"cancelled"})

@@ -403,8 +403,9 @@ export default function IntegrationsPage() {
   async function onPushAllStatuses() {
     if (
       !window.confirm(
-        "Push the current status of every order to Shopify? Shipped orders are marked fulfilled " +
-          "with their tracking number (customers are not emailed) and every order gets its status tag."
+        "Push the current status of every order placed in the last 60 days to Shopify? Shipped orders " +
+          "are marked fulfilled with their tracking number (customers are not emailed) and every order " +
+          "gets its status tag. Older orders are left out - Shopify doesn't allow changes to them."
       )
     ) {
       return;
@@ -765,7 +766,8 @@ export default function IntegrationsPage() {
                 <div className="rounded-md border border-dashed border-surface-border px-3 py-2">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs text-slate-500">
-                      Orders that moved before this was on aren&apos;t on Shopify yet.
+                      Orders that moved before this was on aren&apos;t on Shopify yet. Sends orders
+                      from the last 60 days only.
                     </span>
                     <Button
                       variant="secondary"

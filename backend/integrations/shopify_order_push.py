@@ -251,14 +251,19 @@ def _connection(organization_id):
 
 
 def _pending_orders(organization_id):
-    """[(order, {line: rev})] - everything waiting, newest order first."""
+    """[(order, {line: rev})] - everything waiting, newest order first. Only
+    orders placed in the last 60 days (services.in_shopify_window) - Shopify
+    won't open older ones; theirs stay written down, just not listed."""
     legacy = _legacy_lines(organization_id)
     orders = Order.all_objects.filter(
         organization_id=organization_id, shopify_order_id__isnull=False, shopify_push_off=False
-    ).filter(**{f"shopify_synced__{PENDING_KEY}__open": True})
+    ).filter(**{f"shopify_synced__{PENDING_KEY}__open": True}).filter(services.in_shopify_window())
     found = [(o, _lines((o.shopify_synced or {}).get(PENDING_KEY))) for o in orders]
     if legacy:
-        found += [(o, legacy[str(o.id)]) for o in Order.all_objects.filter(id__in=list(legacy))]
+        found += [
+            (o, legacy[str(o.id)])
+            for o in Order.all_objects.filter(id__in=list(legacy)).filter(services.in_shopify_window())
+        ]
     found = [(o, lines) for o, lines in found if lines]
     found.sort(key=lambda pair: pair[0].created_at, reverse=True)
     return found
@@ -443,6 +448,12 @@ def push_order_changes(organization_id, changes):
             ).first()
             if order is None:
                 results.append({"id": change.get("id"), "success": False, "pushed": [], "errors": ["Order not found"]})
+                continue
+            if (order.placed_at or order.created_at) < timezone.now() - services.SHOPIFY_ORDER_WINDOW:
+                results.append({
+                    "id": str(order.id), "order_number": order.order_number, "success": False, "pushed": [],
+                    "errors": ["Placed more than 60 days ago - Shopify doesn't allow changes to it"],
+                })
                 continue
             results.append(_push_one(order, change.get("lines") or {}, connection, args))
     return {"results": results}
