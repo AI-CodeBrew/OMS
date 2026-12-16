@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from django.db import transaction
 from django.db.models import Count, F, OuterRef, Prefetch, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, TruncDate
-from django.http import HttpResponse, StreamingHttpResponse
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -34,6 +34,7 @@ from core.redis_client import (
     wait_for_rebuild,
 )
 from core.scoping import is_hub_request, org_filter
+from core.streaming import streaming_response
 from integrations.barqraftar.exceptions import BarqRaftarBookingError
 from integrations.leopards.exceptions import LeopardsBookingError
 from integrations.models import ShopifyConnection, SmartlaneShipment
@@ -1702,7 +1703,7 @@ class OrderViewSet(viewsets.ModelViewSet):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse(
+        response = streaming_response(
             (writer.writerow(row) for row in rows()), content_type="text/csv"
         )
         date_from = request.query_params.get("date_from") or "all"
@@ -2883,7 +2884,7 @@ class OrderViewSet(viewsets.ModelViewSet):
             filename = "orders_all.csv"
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse(
+        response = streaming_response(
             (writer.writerow(row) for row in rows()), content_type="text/csv"
         )
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
@@ -3362,7 +3363,7 @@ class ReportView(APIView):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse(
+        response = streaming_response(
             (writer.writerow(row) for row in rows()), content_type="text/csv"
         )
         date_from = request.query_params.get("date_from") or "all"

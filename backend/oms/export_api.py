@@ -36,12 +36,13 @@ import logging
 
 from django.conf import settings
 from django.db.models import Q
-from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET
 
 from core.dispatch_hub_service import all_store_organization_ids
+from core.streaming import streaming_response
 
 from .models import Order
 from .orders_report import all_orders_report
@@ -101,7 +102,7 @@ def _stream_all(ordered, fmt, plain=False):
             for row in rows:
                 yield writer.writerow(row)
 
-        response = StreamingHttpResponse(lines(), content_type="text/csv")
+        response = streaming_response(lines(), content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="orders_report_all.csv"'
         response["X-Has-More"] = "false"
         response["X-Next-Cursor"] = next_cursor
@@ -121,7 +122,7 @@ def _stream_all(ordered, fmt, plain=False):
             first = False
         yield "]}"
 
-    response = StreamingHttpResponse(chunks(), content_type="application/json")
+    response = streaming_response(chunks(), content_type="application/json")
     response["X-Has-More"] = "false"
     response["X-Next-Cursor"] = next_cursor
     return response

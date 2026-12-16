@@ -11,6 +11,38 @@ from django.db.models import OuterRef, Prefetch, Subquery
 from . import csv_report, services
 from .models import Order, OrderItem, OrderNote, OrderStatusEvent
 
+# Orders per database query. Not .iterator(chunk_size=...): with
+# DISABLE_SERVER_SIDE_CURSORS (config/settings/base.py - Supabase's
+# transaction pooler needs it) the driver still fetches the whole result at
+# once, so a report of every order held every order's row in memory - the
+# live memory leak of 2026-12 (core/streaming.py). Pages of ids keep one
+# page in memory at a time.
+PAGE_SIZE = 500
+
+
+def _in_pages(source, queryset):
+    """Every order of `source`, in its order, read PAGE_SIZE at a time
+    through `queryset` (the same orders with the report's joins, prefetches
+    and annotations)."""
+    if source.query.is_sliced:
+        yield from queryset.iterator(chunk_size=PAGE_SIZE)
+        return
+    ids = list(source.values_list("pk", flat=True))
+    for start in range(0, len(ids), PAGE_SIZE):
+        page_ids = ids[start : start + PAGE_SIZE]
+        found = {order.pk: order for order in queryset.filter(pk__in=set(page_ids))}
+        for pk in page_ids:
+            order = found.get(pk)
+            if order is not None:
+                yield order
+        # An order and its prefetched items / shipments point at each other
+        # (a reference cycle), so a finished page would wait for Python's
+        # occasional cycle collection - pages piled up over a download.
+        # Dropping the prefetch caches frees the page as soon as it's done.
+        for order in found.values():
+            order.__dict__.pop("_prefetched_objects_cache", None)
+        found = order = None
+
 
 def all_orders_report(queryset, org_kwargs, *, text=csv_report.as_text):
     """(header, rows) for `queryset` - rows is a generator of lists, one
@@ -30,6 +62,7 @@ def all_orders_report(queryset, org_kwargs, *, text=csv_report.as_text):
     from .approval_checks import city_key
     from .models import City
 
+    source = queryset
     last_event =OrderStatusEvent.all_objects.filter(order=OuterRef("pk")).order_by("-created_at")
     last_note = OrderNote.all_objects.filter(order=OuterRef("pk")).order_by("-created_at")
     # Approved: out of the Awaiting Confirmation card and onward -
@@ -149,7 +182,7 @@ def all_orders_report(queryset, org_kwargs, *, text=csv_report.as_text):
         critical_ids.update(narrow(queryset.order_by()).values_list("id", flat=True))
 
     def rows():
-        for order in queryset.iterator(chunk_size=500):
+        for order in _in_pages(source, queryset):
             discount = (
                 order.coupon_discount + order.extra_discount + order.gift_card_discount
                 + order.loyalty_amount + order.wallet_amount

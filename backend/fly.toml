@@ -15,7 +15,13 @@ primary_region = "sin"
   PORT = "8000"
   # Keeps Chromium inside site-packages, i.e. inside the image layer, rather
   # than a $HOME cache that the runtime machine would not have.
-  PLAYWRIGHT_BROWSERS_PATH = "0"    
+  PLAYWRIGHT_BROWSERS_PATH = "0"
+  # At most 2 glibc malloc arenas (the default is up to 8 per CPU, one per
+  # busy thread): memory freed after a big request is reused by the next one
+  # instead of staying parked in that thread's own arena. Part of the
+  # 2026-12 memory-leak fix (core/streaming.py) - the machine's memory went
+  # up in steps after every big download and never came back down.
+  MALLOC_ARENA_MAX = "2"
   # Only set here (runtime), never at Docker build time - same reasoning as
   # PLAYWRIGHT_BROWSERS_PATH above - so `collectstatic` during the image
   # build never starts the poller thread.

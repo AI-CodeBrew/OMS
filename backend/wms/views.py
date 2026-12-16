@@ -7,7 +7,6 @@ from django.db.models.functions import Coalesce, TruncDate
 from django.utils.dateparse import parse_datetime
 from django.utils.text import slugify
 from rest_framework.exceptions import ValidationError
-from django.http import StreamingHttpResponse
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -17,6 +16,7 @@ from rest_framework.response import Response
 
 from core.permissions import RequireAnyModule, RequireModule
 from core.scoping import org_filter
+from core.streaming import streaming_response
 from integrations.models import ShopifyConnection
 from integrations.services import pending_push_queryset
 from oms import services as oms_services
@@ -220,7 +220,7 @@ class PurchaseOrderViewSet(viewsets.ReadOnlyModelViewSet):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse(
+        response = streaming_response(
             ("﻿" if i == 0 else "") + writer.writerow(row) for i, row in enumerate(po_import.template_rows())
         )
         response["Content-Type"] = "text/csv; charset=utf-8"
@@ -496,7 +496,7 @@ class StockItemViewSet(viewsets.ModelViewSet):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse(
+        response = streaming_response(
             (writer.writerow(row) for row in rows()), content_type="text/csv"
         )
         date_from = request.query_params.get("date_from") or "all"
@@ -539,7 +539,7 @@ class StockItemViewSet(viewsets.ModelViewSet):
             request.organization_id, search=params.get("search") or "", activity=params.get("activity") or "",
             sku_filter=params.get("sku") or "",
         )
-        response = StreamingHttpResponse((writer.writerow(r) for r in rows), content_type="text/csv")
+        response = streaming_response((writer.writerow(r) for r in rows), content_type="text/csv")
         response["Content-Disposition"] = 'attachment; filename="inventory.csv"'
         return response
 
@@ -644,7 +644,7 @@ class StockItemViewSet(viewsets.ModelViewSet):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse((writer.writerow(r) for r in lines()), content_type="text/csv")
+        response = streaming_response((writer.writerow(r) for r in lines()), content_type="text/csv")
         name = slugify(row["sku"] or row["product_name"] or "item") or "item"
         response["Content-Disposition"] = f'attachment; filename="inventory_{name}.csv"'
         return response
@@ -1020,7 +1020,7 @@ class ReturnRestockView(viewsets.ViewSet):
                 return value
 
         writer = csv.writer(Echo())
-        response = StreamingHttpResponse((writer.writerow(r) for r in rows), content_type="text/csv")
+        response = streaming_response((writer.writerow(r) for r in rows), content_type="text/csv")
         response["Content-Disposition"] = f'attachment; filename="{filename}"'
         return response
 

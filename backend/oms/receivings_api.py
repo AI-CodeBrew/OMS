@@ -42,7 +42,7 @@ from core.permissions import RequireModule
 from core.platform_service import get_platform_organization, platform_organization_id
 from core.scoping import is_hub_request
 
-from .models import Courier, Receiving, ReceivingImage
+from .models import Receiving, ReceivingImage
 from .storage import release_db_connection
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,11 @@ KINDS = {key for key, _label in Receiving.KIND_CHOICES}
 # Load sheets and returns come from a courier; inventory may come from a
 # supplier, so its courier is optional.
 COURIER_REQUIRED = {Receiving.KIND_LOADSHEET, Receiving.KIND_RETURN}
+# The only couriers a receiving can be from (user, 2026-12-16: "we use 3
+# just barqraftar, leopards and postEx just keep these three remove all
+# others") - spelled as OMS's own courier integrations name them. Older
+# receivings from another courier still show it.
+RECEIVING_COURIERS = ("BarqRaftar", "Leopards", "PostEx")
 # Any picture type (user, 2026-11-23: "jpeg, jpg, webp, png or whatever") -
 # a file the browser calls image/*, or one of these by name when it can't
 # tell (iPhone HEIC on Windows comes as application/octet-stream).
@@ -146,14 +151,7 @@ class ReceivingViewSet(viewsets.ViewSet):
         ).prefetch_related(Prefetch("images", queryset=ReceivingImage.all_objects.order_by("created_at")))
 
     def _courier_names(self, request):
-        names = {}
-        for name in Courier.all_objects.filter(
-            organization_id__in=self._store_ids(request), is_active=True
-        ).values_list("name", flat=True):
-            name = (name or "").strip()
-            if name:
-                names.setdefault(name.lower(), name)
-        return sorted(names.values(), key=str.lower)
+        return list(RECEIVING_COURIERS)
 
     def _json(self, receiving, store_names):
         return {
@@ -227,6 +225,10 @@ class ReceivingViewSet(viewsets.ViewSet):
             return _error("Pick Load Sheet, Return or Inventory Receiving.")
         if kind in COURIER_REQUIRED and not courier:
             return _error("Pick a courier.")
+        if courier:
+            courier = next((c for c in RECEIVING_COURIERS if c.lower() == courier.lower()), "")
+            if not courier:
+                return _error(f"Pick {', '.join(RECEIVING_COURIERS[:-1])} or {RECEIVING_COURIERS[-1]}.")
         if received_on is None:
             return _error("Pick a valid date.")
         if received_on > timezone.localdate() + datetime.timedelta(days=1):
