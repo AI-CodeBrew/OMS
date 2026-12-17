@@ -34,6 +34,7 @@ class LeopardsConnectionSerializer(serializers.ModelSerializer):
             "default_weight_grams",
             "default_shipment_type",
             "default_notes",
+            "pieces_per_booking",
             "load_sheet_courier_name",
             "load_sheet_courier_code",
             "city_aliases",

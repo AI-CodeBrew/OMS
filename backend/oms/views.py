@@ -1544,12 +1544,23 @@ class OrderViewSet(viewsets.ModelViewSet):
             )
 
         apply = str(request.data.get("apply", "")).lower() in ("1", "true", "yes")
+        # "Also create on Shopify": a few orders a call, from position
+        # `start` - the popup calls again with the reply's `next` until it's
+        # None (order_importer, "Order numbers" section).
+        on_shopify = str(request.data.get("on_shopify", "")).lower() in ("1", "true", "yes")
+        try:
+            start = max(int(request.data.get("start") or 0), 0)
+        except (TypeError, ValueError):
+            start = 0
         # Dispatch Hub / All Orders: one file, several stores - each row's
         # Store ID says which (order_importer.apply_import_multi).
         if is_hub_request(request):
             try:
                 if apply:
-                    result = order_importer.apply_import_multi(request.organization_ids, upload)
+                    result = order_importer.apply_import_multi(
+                        request.organization_ids, upload,
+                        on_shopify=on_shopify, start=start, actor_user_id=request.user_id,
+                    )
                 else:
                     result = order_importer.preview_import_multi(request.organization_ids, upload)
             except UnicodeDecodeError:
@@ -1563,7 +1574,8 @@ class OrderViewSet(viewsets.ModelViewSet):
                 # The store's own name - not a separate "Manual" store.
                 shop_label = services.default_store_name(request.organization_id)
                 result = order_importer.apply_import(
-                    request.organization_id, upload, shop_label=shop_label
+                    request.organization_id, upload, shop_label=shop_label,
+                    on_shopify=on_shopify, start=start, actor_user_id=request.user_id,
                 )
             else:
                 result = order_importer.preview_import(request.organization_id, upload)

@@ -343,6 +343,12 @@ class Order(TenantScopedModel):
     risk_status = models.CharField(max_length=50, blank=True, default="")
     price_conversion_rate = models.DecimalField(max_digits=10, decimal_places=4, default=1)
     order_source = models.CharField(max_length=50, blank=True, default="")
+    # The "Order No" of the file an Import made this order from
+    # (oms.order_importer). The order itself is numbered by Shopify or OMS
+    # ID + M, so this is what tells a re-upload of the same file that the
+    # order is already in. Blank for every other order. db_default too, so
+    # any insert that doesn't name it still works.
+    import_ref = models.CharField(max_length=50, blank=True, default="", db_default="")
     shipping_type = models.CharField(max_length=50, blank=True, default="")
     agent_id = models.CharField(max_length=50, blank=True, default="")
 

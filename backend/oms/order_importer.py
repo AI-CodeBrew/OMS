@@ -1,6 +1,8 @@
-"""CSV import that CREATES orders - for stores with no Shopify connection
-("manual stores", see core.models.Organization.is_manual_store) whose only
-way into OMS is a spreadsheet.
+"""CSV import that CREATES orders - for orders that come from a spreadsheet
+(manual stores, see core.models.Organization.is_manual_store, and orders a
+Shopify store takes outside its checkout). With "Also create on Shopify"
+each order is made on the store's Shopify too, which numbers it; otherwise
+it's numbered OMS Order ID + M (see the "Order numbers" section below).
 
 Deliberately separate from importers.py, which only ever updates orders
 that already exist (a courier/settlement sheet keyed by an order number we
@@ -266,20 +268,198 @@ def _parse_order_date(value):
     return timezone.make_aware(parsed) if timezone.is_naive(parsed) else parsed
 
 
+# --- Order numbers and "Also create on Shopify" (user, 2026-12-17) ----------
+#
+# "make a functionality of import the manual orders ... add this push to
+# shopify and order ID behaviour same as exists like shopify orders next ID".
+# Decisions the same day: the Import gets an "Also create on Shopify" tick,
+# like the Manual Order form; with it each order is made on the store's
+# Shopify, which gives it the next order number (#4101, ...). Without it -
+# or for a store with no Shopify - the order is numbered OMS Order ID + M
+# (15420M), the same as a Manual Order. Either way the file's Order No only
+# groups its rows into one order and is kept as Order.import_ref, so
+# uploading the same file again skips the orders already in (an order
+# imported before import_ref kept the file's number as its own - that
+# counts too).
+#
+# On Shopify: SHOPIFY_PER_CALL orders a call, the popup calling again with
+# `next` until it's None - a big file never runs past a request's time
+# limit, and an order Shopify refuses is reported and passed over while the
+# rest go on.
+
+SHOPIFY_PER_CALL = 5
+
+
+def _already_imported(organization_id, numbers):
+    """The file Order Nos among `numbers` (already cut to 50) that are in
+    this organization already."""
+    numbers = list(numbers)
+    found = set()
+    for start in range(0, len(numbers), 2000):
+        chunk = numbers[start:start + 2000]
+        found.update(
+            Order.all_objects.filter(organization_id=organization_id, import_ref__in=chunk)
+            .values_list("import_ref", flat=True)
+        )
+        found.update(
+            Order.all_objects.filter(organization_id=organization_id, order_number__in=chunk)
+            .values_list("order_number", flat=True)
+        )
+    return found
+
+
+def _shopify_org_ids(organization_ids):
+    from integrations.models import ShopifyConnection
+
+    return {
+        str(i) for i in ShopifyConnection.all_objects.filter(
+            organization_id__in=list(organization_ids), is_connected=True
+        ).values_list("organization_id", flat=True)
+    }
+
+
+def _items_with_skus(organization_id, group):
+    """The group's items with the SKU the store's product name -> SKU list
+    gives (oms.product_skus), else the file's own."""
+    from .product_skus import sku_map
+
+    listed = sku_map(organization_id, [item["product_name"][:255] for item in group["items"]])
+    out = []
+    for item in group["items"]:
+        name = item["product_name"][:255]
+        sku, units = listed.get(name) or (item["sku"][:100], 1)
+        out.append({
+            "product_name": name,
+            "barcode": sku,
+            "pack_units": units,
+            "quantity": item["quantity"],
+            "unit_price": item["unit_price"],
+            "weight_grams": item["weight_grams"],
+        })
+    return out
+
+
+def _create_m_order(organization_id, group, file_number, shop_label):
+    """One order numbered OMS Order ID + M. Returns the order."""
+    from . import services
+
+    order = Order.all_objects.create(
+        organization_id=organization_id,
+        order_number=services.manual_order_placeholder(),
+        import_ref=file_number[:50],
+        customer_name=group["customer_name"][:255],
+        customer_phone=group["phone"][:50],
+        secondary_phone=group["secondary_phone"][:50],
+        customer_email=group["email"][:255],
+        address_line1=group["address"][:255],
+        city=group["city"][:100],
+        payment_gateway=group["payment_gateway"],
+        status="new",
+        shop=(shop_label or "Store")[:150],
+        order_source="CSV",
+        shipping_amount=group["shipping"] or Decimal("0"),
+        placed_at=_parse_order_date(group["order_date"]),
+    )
+    total = Decimal("0")
+    for item in _items_with_skus(organization_id, group):
+        OrderItem.all_objects.create(organization_id=organization_id, order=order, **item)
+        total += item["quantity"] * item["unit_price"]
+    order.total_amount = total
+    order.save(update_fields=["total_amount"])
+    if group["notes"]:
+        OrderNote.all_objects.create(
+            organization_id=organization_id,
+            order=order,
+            kind="note",
+            body="Imported: " + " | ".join(group["notes"]),
+        )
+    services.assign_manual_order_number(order)
+    return order
+
+
+def _create_shopify_order(organization_id, group, file_number, actor_user_id):
+    """One order made on the store's Shopify first (Shopify numbers it) -
+    the Manual Order form's integrations.services.create_order_on_shopify.
+    Raises InventorySyncError with Shopify's message if it refuses."""
+    from integrations.services import create_order_on_shopify
+
+    items = [
+        {k: v for k, v in item.items() if k != "pack_units"}
+        for item in _items_with_skus(organization_id, group)
+    ]
+    extra = {
+        "customer_email": group["email"][:255],
+        "secondary_phone": group["secondary_phone"][:50],
+        "address_line1": group["address"][:255],
+        "city": group["city"][:100],
+        "payment_gateway": group["payment_gateway"],
+        "shipping_amount": group["shipping"] or Decimal("0"),
+        "placed_at": _parse_order_date(group["order_date"]),
+    }
+    order = create_order_on_shopify(
+        organization_id,
+        customer_name=group["customer_name"][:255],
+        customer_phone=group["phone"][:50],
+        items=items,
+        extra_fields={k: v for k, v in extra.items() if v not in (None, "")},
+        note=" | ".join(group["notes"]),
+        actor_user_id=actor_user_id,
+    )
+    Order.all_objects.filter(pk=order.pk).update(import_ref=file_number[:50])
+    return order
+
+
+def _shopify_batch(planned, start, *, actor_user_id):
+    """Creates the next SHOPIFY_PER_CALL not-yet-imported orders of
+    `planned` ([(organization_id, shop_label, file_number, group)] in file
+    order) from position `start`: on Shopify where the store has it, else
+    numbered OMS ID + M. -> (created numbers, failures, next position or
+    None, how many are left after it)."""
+    from integrations.services import InventorySyncError
+
+    from core.context import tenant_context
+
+    by_org = {}
+    for org_id, _label, number, _group in planned:
+        by_org.setdefault(org_id, set()).add(number[:50])
+    existing = {(org_id, n) for org_id, numbers in by_org.items() for n in _already_imported(org_id, numbers)}
+    on_shopify = _shopify_org_ids(by_org)
+
+    created, failed, attempted = [], [], 0
+    position = max(int(start or 0), 0)
+    while position < len(planned) and attempted < SHOPIFY_PER_CALL:
+        org_id, label, number, group = planned[position]
+        position += 1
+        if (org_id, number[:50]) in existing:
+            continue
+        existing.add((org_id, number[:50]))  # one file can't create it twice
+        attempted += 1
+        try:
+            with tenant_context(org_id):
+                if org_id in on_shopify:
+                    order = _create_shopify_order(org_id, group, number, actor_user_id)
+                else:
+                    with transaction.atomic():
+                        order = _create_m_order(org_id, group, number, label)
+            created.append(order.order_number)
+        except InventorySyncError as exc:
+            failed.append({"order_no": number, "error": str(exc)[:300]})
+    left = sum(1 for org_id, _l, number, _g in planned[position:] if (org_id, number[:50]) not in existing)
+    return created, failed, (position if left else None), left
+
+
+# --- One store ----------------------------------------------------------------
+
 def preview_import(organization_id, file_obj):
     """Dry run: parses the file and reports what WOULD be created, without
     writing anything."""
     rows, errors = parse_rows(file_obj)
     groups = _group_by_order(rows)
     wanted = list(groups.keys())
-    existing = set(
-        Order.all_objects.filter(
-            organization_id=organization_id, order_number__in=wanted
-        ).values_list("order_number", flat=True)
-    )
+    existing = _already_imported(organization_id, {n[:50] for n in wanted})
 
-    to_create = [n for n in wanted if n not in existing]
-    skipped = [n for n in wanted if n in existing]
+    to_create = [n for n in wanted if n[:50] not in existing]
+    skipped = [n for n in wanted if n[:50] in existing]
     return {
         "total_rows": len(rows),
         "orders_found": len(groups),
@@ -295,74 +475,50 @@ def preview_import(organization_id, file_obj):
             }
             for n in to_create[:10]
         ],
+        # The popup's "Also create on Shopify" tick shows when this is true.
+        "shopify_connected": str(organization_id) in _shopify_org_ids([organization_id]),
         "applied": False,
     }
 
 
-@transaction.atomic
-def apply_import(organization_id, file_obj, *, shop_label=""):
+def apply_import(organization_id, file_obj, *, shop_label="", on_shopify=False, start=0, actor_user_id=None):
     """Same parse as preview_import, but actually creates the orders - one
-    per unseen Order No, skipping any number that already exists so a
-    re-upload of the same sheet is a safe no-op for rows already imported."""
+    per file Order No not yet imported. on_shopify (and the store has it):
+    SHOPIFY_PER_CALL of them on Shopify, from position `start` (see the
+    section above). Otherwise all at once, numbered OMS ID + M, all or
+    nothing."""
     rows, errors = parse_rows(file_obj)
     groups = _group_by_order(rows)
     wanted = list(groups.keys())
-    existing = set(
-        Order.all_objects.filter(
-            organization_id=organization_id, order_number__in=wanted
-        ).values_list("order_number", flat=True)
-    )
+    organization_id = str(organization_id)
 
+    if on_shopify and organization_id in _shopify_org_ids([organization_id]):
+        planned = [(organization_id, shop_label, number, group) for number, group in groups.items()]
+        created, failed, next_position, left = _shopify_batch(planned, start, actor_user_id=actor_user_id)
+        return {
+            "total_rows": len(rows),
+            "orders_found": len(groups),
+            "created": len(created),
+            "created_order_numbers": created,
+            "failed": failed,
+            "errors": errors,
+            "on_shopify": True,
+            "next": next_position,
+            "remaining": left,
+            "applied": True,
+        }
+
+    before = _already_imported(organization_id, {n[:50] for n in wanted})
+    skipped = [n for n in wanted if n[:50] in before]
+    done = set(before)
     created = []
-    for order_number, group in groups.items():
-        if order_number in existing:
-            continue
-        order = Order.all_objects.create(
-            organization_id=organization_id,
-            order_number=order_number[:50],
-            customer_name=group["customer_name"][:255],
-            customer_phone=group["phone"][:50],
-            secondary_phone=group["secondary_phone"][:50],
-            customer_email=group["email"][:255],
-            address_line1=group["address"][:255],
-            city=group["city"][:100],
-            payment_gateway=group["payment_gateway"],
-            status="new",
-            shop=(shop_label or "Store")[:150],
-            order_source="CSV",
-            shipping_amount=group["shipping"] or Decimal("0"),
-            placed_at=_parse_order_date(group["order_date"]),
-        )
-        total = Decimal("0")
-        # The organization's product name -> SKU list (oms.product_skus).
-        from .product_skus import sku_map
+    with transaction.atomic():
+        for number, group in groups.items():
+            if number[:50] in done:
+                continue
+            done.add(number[:50])  # one file can't create it twice
+            created.append(_create_m_order(organization_id, group, number, shop_label).order_number)
 
-        listed = sku_map(organization_id, [item["product_name"][:255] for item in group["items"]])
-        for item in group["items"]:
-            OrderItem.all_objects.create(
-                organization_id=organization_id,
-                order=order,
-                product_name=item["product_name"][:255],
-                barcode=(listed.get(item["product_name"][:255]) or (item["sku"][:100], 1))[0],
-                pack_units=(listed.get(item["product_name"][:255]) or ("", 1))[1],
-                quantity=item["quantity"],
-                unit_price=item["unit_price"],
-                weight_grams=item["weight_grams"],
-            )
-            total += item["quantity"] * item["unit_price"]
-        order.total_amount = total
-        order.save(update_fields=["total_amount"])
-
-        if group["notes"]:
-            OrderNote.all_objects.create(
-                organization_id=organization_id,
-                order=order,
-                kind="note",
-                body="Imported: " + " | ".join(group["notes"]),
-            )
-        created.append(order_number)
-
-    skipped = [n for n in wanted if n not in created and n in existing]
     return {
         "total_rows": len(rows),
         "orders_found": len(groups),
@@ -371,6 +527,7 @@ def apply_import(organization_id, file_obj, *, shop_label=""):
         "skipped_existing": skipped[:50],
         "skipped_existing_count": len(skipped),
         "errors": errors,
+        "on_shopify": False,
         "applied": True,
     }
 
@@ -380,9 +537,9 @@ def apply_import(organization_id, file_obj, *, shop_label=""):
 # Same columns as the store import plus "Store ID" (oms.Store.store_id - the
 # Stores tab / report's Store ID). Each row's order goes to that store's
 # organization, under that store's name. Rows sharing a Store ID and an
-# Order No are one order. An Order No that already exists in that
+# Order No are one order. An Order No already imported into that
 # organization is skipped, so uploading the same file again creates nothing
-# new. Big files: orders and items are inserted in batches.
+# new. Big files (OMS ID + M): orders and items are inserted in batches.
 
 _BATCH = 500
 
@@ -390,7 +547,7 @@ _BATCH = 500
 def _plan_multi(organization_ids, file_obj):
     """(rows, errors, groups, stores, existing): groups keyed by
     (store_id, order_number); stores {store_id: {"organization_id",
-    "store_name", "organization_name"}}; existing {(org id, order no)}."""
+    "store_name", "organization_name", "shopify"}}; existing {(org id, order no)}."""
     from core.models import Organization
 
     from .models import Store
@@ -411,10 +568,12 @@ def _plan_multi(organization_ids, file_obj):
             Organization.objects.filter(id__in={s["organization_id"] for s in stores.values()})
             .values_list("id", "name")
         )
+    with_shopify = _shopify_org_ids({s["organization_id"] for s in stores.values()})
     for info in stores.values():
         info["organization_name"] = next(
             (name for oid, name in org_names.items() if str(oid) == info["organization_id"]), ""
         )
+        info["shopify"] = info["organization_id"] in with_shopify
 
     groups = {}
     for row in rows:
@@ -447,17 +606,10 @@ def _plan_multi(organization_ids, file_obj):
             group["notes"].append(row["notes"])
         group["items"].append(row)
 
-    existing = set()
     by_org = {}
     for store_id, number in groups:
         by_org.setdefault(stores[store_id]["organization_id"], set()).add(number[:50])
-    for org_id, numbers in by_org.items():
-        numbers = list(numbers)
-        for start in range(0, len(numbers), 2000):
-            for number in Order.all_objects.filter(
-                organization_id=org_id, order_number__in=numbers[start:start + 2000]
-            ).values_list("order_number", flat=True):
-                existing.add((org_id, number))
+    existing = {(org_id, n) for org_id, numbers in by_org.items() for n in _already_imported(org_id, numbers)}
     return rows, errors, groups, stores, existing
 
 
@@ -469,6 +621,7 @@ def _store_summary(groups, stores, existing):
             "store_id": store_id,
             "store_name": info["store_name"],
             "organization_name": info["organization_name"],
+            "shopify": info["shopify"],
             "to_create": 0,
             "existing": 0,
         })
@@ -489,21 +642,49 @@ def preview_import_multi(organization_ids, file_obj):
         "to_create": sum(s["to_create"] for s in per_store),
         "skipped_existing_count": sum(s["existing"] for s in per_store),
         "stores": per_store,
+        # The tick shows when any store in the file has Shopify.
+        "shopify_connected": any(s["shopify"] for s in per_store),
         "errors": errors[:200],
         "error_count": len(errors),
         "applied": False,
     }
 
 
-@transaction.atomic
-def apply_import_multi(organization_ids, file_obj):
-    """Creates every order of the file in its Store ID's store - all or
-    nothing. Orders whose Order No already exists in that organization are
-    skipped."""
-    from decimal import Decimal as D
+def apply_import_multi(organization_ids, file_obj, *, on_shopify=False, start=0, actor_user_id=None):
+    """Creates every order of the file in its Store ID's store. on_shopify:
+    SHOPIFY_PER_CALL a call, on Shopify for a store that has it, else OMS
+    ID + M. Otherwise all at once (OMS ID + M), all or nothing. Orders
+    already imported into that organization are skipped."""
+    from django.db.models import CharField, Value
+    from django.db.models.functions import Cast, Concat
+
+    from .product_skus import apply_skus_by_store
+    from .services import MANUAL_ORDER_SUFFIX, manual_order_placeholder
 
     rows, errors, groups, stores, existing = _plan_multi(organization_ids, file_obj)
     per_store = _store_summary(groups, stores, existing)
+
+    if on_shopify:
+        planned = [
+            (stores[store_id]["organization_id"], stores[store_id]["store_name"], number, group)
+            for (store_id, number), group in groups.items()
+        ]
+        created, failed, next_position, left = _shopify_batch(planned, start, actor_user_id=actor_user_id)
+        return {
+            "total_rows": len(rows),
+            "orders_found": len(groups),
+            "created": len(created),
+            "created_order_numbers": created,
+            "failed": failed,
+            "stores": per_store,
+            "errors": errors[:200],
+            "error_count": len(errors),
+            "on_shopify": True,
+            "next": next_position,
+            "remaining": left,
+            "applied": True,
+        }
+
     new_orders, new_items, new_notes = [], [], []
     for (store_id, number), group in groups.items():
         info = stores[store_id]
@@ -511,10 +692,12 @@ def apply_import_multi(organization_ids, file_obj):
         if (org_id, number[:50]) in existing:
             continue
         existing.add((org_id, number[:50]))  # one file can't create it twice
-        total = sum((item["quantity"] * item["unit_price"] for item in group["items"]), D("0"))
+        total = sum((item["quantity"] * item["unit_price"] for item in group["items"]), Decimal("0"))
         order = Order(
             organization_id=org_id,
-            order_number=number[:50],
+            # OMS ID + M once inserted (below) - a unique stand-in until then.
+            order_number=manual_order_placeholder(),
+            import_ref=number[:50],
             customer_name=group["customer_name"][:255],
             customer_phone=group["phone"][:50],
             secondary_phone=group["secondary_phone"][:50],
@@ -525,7 +708,7 @@ def apply_import_multi(organization_ids, file_obj):
             status="new",
             shop=info["store_name"][:150],
             order_source="CSV",
-            shipping_amount=group["shipping"] or D("0"),
+            shipping_amount=group["shipping"] or Decimal("0"),
             placed_at=_parse_order_date(group["order_date"]),
             total_amount=total,
         )
@@ -546,19 +729,29 @@ def apply_import_multi(organization_ids, file_obj):
                 body="Imported: " + " | ".join(group["notes"]),
             ))
     # The organization's product name -> SKU list (oms.product_skus).
-    from .product_skus import apply_skus_by_store
-
     apply_skus_by_store(new_items)
-    Order.all_objects.bulk_create(new_orders, batch_size=_BATCH)
-    OrderItem.all_objects.bulk_create(new_items, batch_size=_BATCH)
-    OrderNote.all_objects.bulk_create(new_notes, batch_size=_BATCH)
+    created_numbers = []
+    with transaction.atomic():
+        Order.all_objects.bulk_create(new_orders, batch_size=_BATCH)
+        OrderItem.all_objects.bulk_create(new_items, batch_size=_BATCH)
+        OrderNote.all_objects.bulk_create(new_notes, batch_size=_BATCH)
+        ids = [o.pk for o in new_orders]
+        for start_at in range(0, len(ids), _BATCH):
+            Order.all_objects.filter(pk__in=ids[start_at:start_at + _BATCH]).update(
+                order_number=Concat(Cast("supabase_order_no", CharField()), Value(MANUAL_ORDER_SUFFIX))
+            )
+        if ids:
+            numbers = dict(Order.all_objects.filter(pk__in=ids[:50]).values_list("pk", "order_number"))
+            created_numbers = [numbers[pk] for pk in ids[:50] if pk in numbers]
     return {
         "total_rows": len(rows),
         "orders_found": len(groups),
         "created": len(new_orders),
+        "created_order_numbers": created_numbers,
         "skipped_existing_count": sum(s["existing"] for s in per_store),
         "stores": per_store,
         "errors": errors[:200],
         "error_count": len(errors),
+        "on_shopify": False,
         "applied": True,
     }

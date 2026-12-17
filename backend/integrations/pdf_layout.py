@@ -157,6 +157,78 @@ def _page_as_form(writer, page):
     return writer._add_object(form.flate_encode())
 
 
+def count_bills(pdf_bytes, courier="Leopards"):
+    """How many of `courier`'s bills the PDF holds (its anchor text, once per
+    bill), or None when it can't be read."""
+    try:
+        from pypdf import PdfReader
+
+        profile = next(p for p in COURIER_BILLS if p["courier"] == courier)
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        return sum(
+            len({round(y, 1) for text, _x, y in _text_items(page) if text == profile["anchor"]})
+            for page in reader.pages
+        )
+    except Exception:
+        logger.exception("airway bills: could not count the %s bills", courier)
+        return None
+
+
+def leopards_piece_copies(pdf_bytes, pieces):
+    """A Leopards slip booked as `pieces` pieces but holding fewer waybills
+    than that (user, 2026-12-17: "if Leopards gives only one slip ... copy +
+    stamp 1/3"): its first page `pieces` times, each copy stamped "1/3",
+    "2/3", "3/3" in bold to the right of the slip's "Pieces" line, where the
+    slip is blank. Nothing of Leopards' is changed or covered. A slip that
+    already has a waybill per piece - Leopards' own "(1/3)" ones - or one
+    that can't be read comes back as it is."""
+    if not pdf_bytes or pieces < 2:
+        return pdf_bytes
+    try:
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        have = count_bills(pdf_bytes)
+        if have is None or have >= pieces:
+            return pdf_bytes
+        first = PdfReader(io.BytesIO(pdf_bytes)).pages[0]
+        items = _text_items(first)
+        row = next((y for text, _x, y in items if text == "Pieces"), None)
+        if row is None:
+            anchor = next((y for text, _x, y in items if text == "Tracking #"), None)
+            if anchor is None:
+                return pdf_bytes
+            row = anchor - 75.0  # where "Pieces" sits on Leopards' slip
+        right_of_row = max((x for _t, x, y in items if abs(y - row) < 2), default=450.0)
+        x = min(right_of_row + 40.0, float(first.mediabox.right) - 60.0)
+
+        writer = PdfWriter()
+        for number in range(1, pieces + 1):
+            page = writer.add_page(PdfReader(io.BytesIO(pdf_bytes)).pages[0])
+            resources = page.get("/Resources")
+            resources = resources.get_object() if resources is not None else DictionaryObject()
+            fonts = resources.get("/Font")
+            fonts = fonts.get_object() if fonts is not None else DictionaryObject()
+            fonts[NameObject("/OMSPiece")] = DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica-Bold"),
+            })
+            resources[NameObject("/Font")] = fonts
+            page[NameObject("/Resources")] = resources
+            contents = page.get_contents()
+            stamp = f"BT /OMSPiece 16 Tf 1 0 0 1 {x:.1f} {row - 4:.1f} Tm ({number}/{pieces}) Tj ET"
+            stream = DecodedStreamObject()
+            stream.set_data(b"q\n" + (contents.get_data() if contents is not None else b"") + b"\nQ\n" + stamp.encode())
+            page.replace_contents(stream)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        return buffer.getvalue()
+    except Exception:
+        logger.exception("airway bills: could not make the Leopards piece copies - sending the slip as it is")
+        return pdf_bytes
+
+
 def n_up(pdf_bytes, per_page):
     """`pdf_bytes` (PostEx or Leopards airway bills) re-laid with exactly
     `per_page` (2 or 4) bills on each A4 sheet, in the courier's order (page

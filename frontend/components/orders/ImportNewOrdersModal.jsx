@@ -52,6 +52,13 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [applied, setApplied] = useState(null);
+  // "Also create on Shopify" - on by default when the store has Shopify,
+  // like the Manual Order form; Shopify then gives each order its number.
+  const [onShopify, setOnShopify] = useState(false);
+  const tickTouched = useRef(false);
+  // While creating on Shopify: { done, total, failed }.
+  const [progress, setProgress] = useState(null);
+  const stopRef = useRef(false);
   const beginLoading = useLoadingStore((s) => s.begin);
   const endLoading = useLoadingStore((s) => s.end);
 
@@ -63,10 +70,14 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
     setSheet(null);
     setFileName("");
     setEditorOpen(false);
+    setOnShopify(false);
+    setProgress(null);
+    tickTouched.current = false;
     if (inputRef.current) inputRef.current.value = "";
   }
 
   function close() {
+    stopRef.current = true;
     reset();
     onClose?.();
   }
@@ -76,7 +87,9 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
     setError("");
     setApplied(null);
     try {
-      setPreview(await ordersService.importOrders(nextFile, { apply: false }));
+      const result = await ordersService.importOrders(nextFile, { apply: false });
+      setPreview(result);
+      if (!tickTouched.current) setOnShopify(Boolean(result.shopify_connected));
     } catch (err) {
       setError(err.message);
       setPreview(null);
@@ -120,6 +133,10 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
   }
 
   async function onApply() {
+    if (onShopify && preview?.shopify_connected) {
+      await applyOnShopify();
+      return;
+    }
     setBusy(true);
     setError("");
     beginLoading("Importing orders");
@@ -133,6 +150,46 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
     } finally {
       setBusy(false);
       endLoading();
+    }
+  }
+
+  // A few orders per call (Shopify's rate limit) until the reply's `next`
+  // is null; an order Shopify refuses is listed and the rest go on.
+  async function applyOnShopify() {
+    setBusy(true);
+    setError("");
+    stopRef.current = false;
+    const total = preview?.to_create || 0;
+    let start = 0;
+    let created = [];
+    let failed = [];
+    let last = null;
+    setProgress({ done: 0, total, failed: 0 });
+    try {
+      do {
+        last = await ordersService.importOrders(file, { apply: true, onShopify: true, start });
+        created = created.concat(last.created_order_numbers || []);
+        failed = failed.concat(last.failed || []);
+        setProgress({ done: created.length + failed.length, total, failed: failed.length });
+        start = last.next;
+      } while (start !== null && start !== undefined && !stopRef.current);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      const result = {
+        ...(last || preview),
+        created: created.length,
+        created_order_numbers: created,
+        failed,
+        stopped: start !== null && start !== undefined,
+        applied: true,
+      };
+      if (created.length || failed.length) {
+        setApplied(result);
+        onImported?.(result);
+      }
+      setProgress(null);
+      setBusy(false);
     }
   }
 
@@ -161,7 +218,11 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
           </Button>
           {!applied ? (
             <Button onClick={onApply} disabled={!preview || preview.to_create === 0} loading={busy}>
-              {preview ? `Create ${preview.to_create} order${preview.to_create === 1 ? "" : "s"}` : "Create orders"}
+              {preview
+                ? `Create ${preview.to_create} order${preview.to_create === 1 ? "" : "s"}${
+                    onShopify && preview.shopify_connected ? " on Shopify" : ""
+                  }`
+                : "Create orders"}
             </Button>
           ) : null}
         </>
@@ -169,9 +230,10 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
     >
       <div className="space-y-4">
         <p className="text-sm text-slate-600">
-          Creates a new order for every Order No this file has that doesn&apos;t already exist.
-          Several rows sharing one Order No become one order with several line items. Order
-          numbers that already exist are skipped, so re-uploading the same file is safe.
+          Creates a new order for every Order No in this file. Several rows sharing one Order No
+          become one order with several line items. Each order gets a new number - from Shopify
+          when it&apos;s created there, otherwise its OMS Order ID + M (like 15420M). The file&apos;s
+          Order No is remembered, so re-uploading the same file skips orders already imported.
           {hub
             ? " Each row's Store ID decides the store the order goes to (Store IDs are on the Stores tab)."
             : ""}
@@ -244,9 +306,64 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
               />
             </div>
 
+            {preview.shopify_connected && !applied ? (
+              <label className="flex cursor-pointer items-start gap-2 rounded-md border border-surface-border px-3 py-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={onShopify}
+                  disabled={busy}
+                  onChange={(e) => {
+                    tickTouched.current = true;
+                    setOnShopify(e.target.checked);
+                  }}
+                />
+                <span className="text-sm">
+                  <span className="font-medium text-slate-900">Also create on Shopify</span>
+                  <span className="block text-xs text-slate-500">
+                    {onShopify
+                      ? `Each order is created on Shopify, which gives it the store's next order number - the same as a Manual Order.${
+                          hub ? " Stores without Shopify get OMS Order ID + M." : ""
+                        } Customers aren't emailed.`
+                      : "Orders are numbered OMS Order ID + M (like 15420M) and stay in OMS only."}
+                  </span>
+                </span>
+              </label>
+            ) : null}
+
+            {progress ? (
+              <div className="rounded-md border border-surface-border bg-surface/60 px-3 py-2 text-sm text-slate-600">
+                Creating on Shopify… {progress.done} of {progress.total}
+                {progress.failed ? `, ${progress.failed} refused` : ""}
+              </div>
+            ) : null}
+
             {applied ? (
-              <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-                Imported. {applied.created} order{applied.created === 1 ? " was" : "s were"} created.
+              <div className="space-y-2">
+                <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                  Imported. {applied.created} order{applied.created === 1 ? " was" : "s were"} created
+                  {applied.on_shopify ? " on Shopify" : ""}
+                  {applied.stopped ? " (stopped - upload the same file again to carry on)" : ""}.
+                  {applied.created_order_numbers?.length ? (
+                    <div className="mt-1 text-xs text-emerald-700">
+                      New order numbers: {applied.created_order_numbers.slice(0, 50).join(", ")}
+                      {applied.created > 50 ? " …" : ""}
+                    </div>
+                  ) : null}
+                </div>
+                {applied.failed?.length ? (
+                  <div className="max-h-40 overflow-y-auto rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    <div className="mb-1 font-medium">
+                      {applied.failed.length} order{applied.failed.length === 1 ? " was" : "s were"} not created -
+                      fix and upload the same file again (orders already in are skipped):
+                    </div>
+                    {applied.failed.map((f) => (
+                      <div key={f.order_no}>
+                        Order No {f.order_no}: {f.error}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -268,7 +385,14 @@ export default function ImportNewOrdersModal({ open, onClose, onImported, initia
                       {preview.stores.map((s) => (
                         <tr key={s.store_id} className="border-t border-surface-border">
                           <td className="px-2 py-1.5 font-medium text-slate-900">{s.store_id}</td>
-                          <td className="px-2 py-1.5 text-slate-700">{s.store_name}</td>
+                          <td className="px-2 py-1.5 text-slate-700">
+                            {s.store_name}
+                            {s.shopify ? (
+                              <span className="ml-1.5 rounded bg-emerald-50 px-1 text-[10px] font-medium text-emerald-700">
+                                Shopify
+                              </span>
+                            ) : null}
+                          </td>
                           <td className="px-2 py-1.5 text-slate-500">{s.organization_name}</td>
                           <td className="px-2 py-1.5 text-right tabular-nums text-emerald-700">{s.to_create}</td>
                           <td className="px-2 py-1.5 text-right tabular-nums text-amber-700">{s.existing}</td>

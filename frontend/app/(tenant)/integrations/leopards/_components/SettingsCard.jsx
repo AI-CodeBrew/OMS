@@ -13,6 +13,7 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
     default_weight_grams: 500,
     default_shipment_type: "",
     default_notes: "",
+    pieces_per_booking: 1,
     load_sheet_courier_name: "",
     load_sheet_courier_code: "",
   });
@@ -25,6 +26,7 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
       default_weight_grams: status.default_weight_grams ?? 500,
       default_shipment_type: status.default_shipment_type || "",
       default_notes: status.default_notes || "",
+      pieces_per_booking: status.pieces_per_booking || 1,
       load_sheet_courier_name: status.load_sheet_courier_name || "",
       load_sheet_courier_code: status.load_sheet_courier_code || "",
     });
@@ -33,6 +35,7 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
     status.default_weight_grams,
     status.default_shipment_type,
     status.default_notes,
+    status.pieces_per_booking,
     status.load_sheet_courier_name,
     status.load_sheet_courier_code,
   ]);
@@ -54,6 +57,7 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
         ...form,
         origin_city_id: form.origin_city_id ? Number(form.origin_city_id) : null,
         default_weight_grams: Number(form.default_weight_grams),
+        pieces_per_booking: Number(form.pieces_per_booking),
       });
       onNotice("Settings saved.");
       onChanged();
@@ -122,6 +126,24 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
           className={INPUT}
         />
         <span className="mt-1 block text-xs text-slate-500">Sent with every Leopards booking.</span>
+      </label>
+
+      <label className="block">
+        <span className="mb-1 block text-xs font-medium text-slate-600">Number of pieces</span>
+        <select
+          value={form.pieces_per_booking}
+          onChange={(e) => setForm((f) => ({ ...f, pieces_per_booking: Number(e.target.value) }))}
+          className={INPUT}
+        >
+          <option value={1}>1 piece (default)</option>
+          <option value={2}>2 pieces</option>
+          <option value={3}>3 pieces</option>
+        </select>
+        <span className="mt-1 block text-xs text-slate-500">
+          How many parcels an order with more than one item is sent as - never more than the order&apos;s
+          items, so a 1-item order is always 1 piece. Each piece gets its own airway bill (1/3, 2/3, 3/3) on
+          the same tracking number. Used for new bookings only.
+        </span>
       </label>
 
       <div className="grid grid-cols-2 gap-3">

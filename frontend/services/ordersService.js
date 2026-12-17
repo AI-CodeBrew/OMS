@@ -537,10 +537,17 @@ class OrdersService {
   // Creates orders from a manual store's spreadsheet (unlike importCsv
   // above, which only ever updates orders that already exist). Same
   // preview-first convention: pass apply=true to actually write.
-  async importOrders(file, { apply = false } = {}) {
+  // onShopify: also create each order on the store's Shopify (Shopify numbers
+  // it) - a few orders per call from `start`; call again with the reply's
+  // `next` until it's null.
+  async importOrders(file, { apply = false, onShopify = false, start = 0 } = {}) {
     const form = new FormData();
     form.append("file", file);
     form.append("apply", apply ? "true" : "false");
+    if (onShopify) {
+      form.append("on_shopify", "true");
+      form.append("start", String(start || 0));
+    }
 
     const headers = { ...authService.getAuthHeaders() };
     delete headers["Content-Type"];

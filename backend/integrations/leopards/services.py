@@ -437,6 +437,17 @@ def _piece_count(order):
     return sum(item.quantity for item in order.items.all()) or 1
 
 
+PIECE_CHOICES = (1, 2, 3)
+
+
+def _booking_pieces(order, connection):
+    """bookPacket's booked_packet_no_piece: the Booking Settings' Number of
+    pieces (1-3), never more than the order's own quantity - a 1-item order
+    always goes as 1 piece (user, 2026-12-17)."""
+    wanted = connection.pieces_per_booking if connection.pieces_per_booking in PIECE_CHOICES else 1
+    return max(1, min(wanted, _piece_count(order)))
+
+
 def _order_weight(order, connection):
     """Grams - the items' own weights, or the connection's default when none
     of them has one."""
@@ -647,7 +658,7 @@ def _build_packet(order, connection, city, reference, shipper):
         "booked_packet_vol_weight_w": 0,
         "booked_packet_vol_weight_h": 0,
         "booked_packet_vol_weight_l": 0,
-        "booked_packet_no_piece": 1,
+        "booked_packet_no_piece": _booking_pieces(order, connection),
         "booked_packet_collect_amount": _cod_amount(order),
         "booked_packet_order_id": reference,
         "origin_city": origin,
@@ -794,6 +805,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
                 slip_link=str(answer.get("slip_link") or ""), courier=courier,
                 actor_user_id=actor_user_id, via_platform=via_platform,
                 shipper_id=shipper["shipment_id"] if shipper else "",
+                pieces=packet["booked_packet_no_piece"],
             )
             results.append({**base, "success": True})
         except Exception as exc:  # noqa: BLE001 - one order's failure must not lose the rest
@@ -810,7 +822,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
 
 
 def _finalize_booking(order, *, reference, tracking_number, slip_link, courier, actor_user_id,
-                      via_platform=False, shipper_id=""):
+                      via_platform=False, shipper_id="", pieces=1):
     """Saves the shipment row FIRST, so a failure in the local transition
     below never loses the CN. Then moves the order through Booking Pending
     to Ready to Print in one atomic block."""
@@ -822,6 +834,7 @@ def _finalize_booking(order, *, reference, tracking_number, slip_link, courier, 
         reference=reference,
         tracking_number=tracking_number,
         slip_link=slip_link[:500],
+        pieces=pieces or 1,
         shipper_id=str(shipper_id or ""),
         status_label="Booked",
         is_active=True,

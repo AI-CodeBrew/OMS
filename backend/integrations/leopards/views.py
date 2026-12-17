@@ -132,6 +132,17 @@ class LeopardsConnectionView(APIView):
         if "default_notes" in data:
             connection.default_notes = str(data.get("default_notes") or "").strip()[:255]
             fields.append("default_notes")
+        if "pieces_per_booking" in data:
+            try:
+                pieces = int(data.get("pieces_per_booking"))
+            except (TypeError, ValueError):
+                pieces = 0
+            if pieces not in services.PIECE_CHOICES:
+                return Response(
+                    {"detail": "pieces_per_booking must be 1, 2 or 3"}, status=http_status.HTTP_400_BAD_REQUEST
+                )
+            connection.pieces_per_booking = pieces
+            fields.append("pieces_per_booking")
         if "load_sheet_courier_name" in data:
             name = str(data.get("load_sheet_courier_name") or "").strip()[:100]
             if not name:
@@ -672,6 +683,12 @@ def render_airway_bills(order_ids, actor_user_id, problems=None):
                     return None, failure, links
                 continue
             if _is_pdf(content, content_type):
+                # Booked as several pieces: a waybill per piece - Leopards'
+                # own "(1/3)" ones, or its slip copied and stamped 1/3, 2/3...
+                if (shipment.pieces or 1) > 1:
+                    from integrations.pdf_layout import leopards_piece_copies
+
+                    content = leopards_piece_copies(content, shipment.pieces)
                 group_pdfs.append(content)
                 group_numbers.append(shipment.order.order_number)
             else:
