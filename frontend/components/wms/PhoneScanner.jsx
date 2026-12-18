@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { CameraViewport, CheckIcon, CloseIcon, CrossIcon, useBarcodeCamera, useBeeper } from "./barcodeCamera";
 import ReturnBreakdownModal from "./ReturnBreakdownModal";
-import { describeScanOutcome, SCAN_DESKS } from "../../lib/scanDesks";
+import { describeScanOutcome, notATrackingNumber, SCAN_DESKS } from "../../lib/scanDesks";
 
 const MIN_CODE_LENGTH = 3;
 // The camera re-reads a barcode on every frame it's in view, so the same code
@@ -310,6 +310,9 @@ export default function PhoneScanner({
   function handleDecode(raw) {
     const code = (raw || "").trim();
     if (code.length < MIN_CODE_LENGTH) return;
+    // The slip's COD-amount barcode or payment QR caught first - skipped, so
+    // the camera carries on to the tracking barcode (notATrackingNumber).
+    if (SCAN_DESKS[deskRef.current.id]?.trackingOnly && notATrackingNumber(code)) return;
 
     const now = Date.now();
     const last = lastCodeRef.current;

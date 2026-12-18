@@ -1885,7 +1885,7 @@ def set_outcome_by_hand(order, to_status, *, actor_user_id=None):
     )
 
 
-def book_with_courier(order, *, courier_id, tracking_number, actor_user_id=None):
+def book_with_courier(order, *, courier_id, tracking_number, actor_user_id=None, note=""):
     """Generic local bookkeeping for a courier integrated directly rather
     than through Smartlane: courier assignment, the booking_pending
     transition, and stock consumption - exactly the same atomic block
@@ -1897,7 +1897,7 @@ def book_with_courier(order, *, courier_id, tracking_number, actor_user_id=None)
 
     with transaction.atomic():
         order = _transition(
-            order, "booking_pending", actor_user_id=actor_user_id,
+            order, "booking_pending", actor_user_id=actor_user_id, note=note,
             extra_fields={"courier_id": courier_id, "tracking_number": tracking_number},
         )
         # force=True: the caller already resolved the stock-shortage

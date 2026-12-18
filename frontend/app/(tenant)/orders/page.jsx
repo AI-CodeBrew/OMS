@@ -1126,7 +1126,8 @@ export default function OrdersPage() {
     // courier (Smartlane / OMS Courier) still asks for its account.
     if (action === MOVE_TO_ASSIGNING) {
       if (params.courier === "assign_courier") setPendingAction({ action: "assign_courier", orderIds });
-      else runAction(params.courier, orderIds, {});
+      // Leopards' Service (Overnight / OverLand) goes along when picked.
+      else runAction(params.courier, orderIds, params.service ? { service: params.service } : {});
       return;
     }
     const resume = resumeDetailRef.current;

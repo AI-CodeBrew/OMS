@@ -136,10 +136,11 @@ class LeopardsConnectionView(APIView):
             try:
                 pieces = int(data.get("pieces_per_booking"))
             except (TypeError, ValueError):
-                pieces = 0
+                pieces = -1
             if pieces not in services.PIECE_CHOICES:
                 return Response(
-                    {"detail": "pieces_per_booking must be 1, 2 or 3"}, status=http_status.HTTP_400_BAD_REQUEST
+                    {"detail": "pieces_per_booking must be 1, 2, 3 or 0 (one per item)"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
                 )
             connection.pieces_per_booking = pieces
             fields.append("pieces_per_booking")

@@ -51,6 +51,8 @@ export const SCAN_DESKS = {
     hint: "Only orders sitting in Ready to Pick can be packed. A repeat scan of the same parcel is ignored.",
     actionLabel: "Mark Packed",
     fieldLabel: "Tracking number",
+    // Only a courier's tracking number is looked up here (notATrackingNumber).
+    trackingOnly: true,
     onScan: (trackingNumber) => wmsService.scanPacked({ trackingNumber }),
     renderSuccess: () => "Packed — moved to Awaiting Dispatched",
   },
@@ -72,6 +74,7 @@ export const SCAN_DESKS = {
     hint: "Scanning only finds the parcel - nothing is recorded until you confirm its count in the popup.",
     actionLabel: "Check",
     fieldLabel: "Tracking number",
+    trackingOnly: true,
     onScan: (trackingNumber) => wmsService.lookupReturn({ trackingNumber }),
     renderSuccess: (entry) =>
       entry.restocked
@@ -89,6 +92,29 @@ export const SCAN_DESKS = {
 
 export function describeScanOutcome({ renderSuccess, fieldLabel }, entry) {
   if (entry.success) return renderSuccess?.(entry) || "Done";
-  if (entry.reason === "not_found") return `No matching order for that ${fieldLabel.toLowerCase()}`;
+  if (entry.reason === "not_found") {
+    // Where it looked (backend wms.views._search_scope) - a phone logged in
+    // to one store doesn't see another store's parcels.
+    const where = entry.searched_in ? ` in ${entry.searched_in}` : "";
+    return `No matching order for that ${fieldLabel.toLowerCase()}${where}`;
+  }
   return entry.reason;
+}
+
+// A code a phone camera read that can't be a courier tracking number (user,
+// 2026-12-18: the phone said "no matching order" for parcels that exist).
+// A Leopards slip has four codes - the tracking barcode, a QR "CN,code,COD"
+// (both fine), the small COD AMOUNT barcode ("3000") and a "Scan To Pay"
+// payment QR - and the camera reads whichever it sees first. Tracking numbers
+// are never that short (PostEx 14 digits, BarqRaftar AAA + 12, Leopards
+// AA + 10), so on a tracking-number desk these are skipped and the camera
+// just carries on to the right barcode. Typed codes are never skipped.
+export function notATrackingNumber(raw) {
+  const text = String(raw || "").trim();
+  const code = text.includes(",") ? text.split(",").map((p) => p.trim()).find(Boolean) || "" : text;
+  if (/^\d{1,7}$/.test(code)) return true; // an amount, not a tracking number
+  if (/^000201/.test(code)) return true; // a payment QR (EMV / Raast)
+  if (/^https?:\/\//i.test(code)) return true; // a web link
+  if (code.length > 40) return true; // no tracking number is this long
+  return false;
 }

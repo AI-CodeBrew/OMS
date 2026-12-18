@@ -15,7 +15,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from core.permissions import RequireAnyModule, RequireModule
-from core.scoping import org_filter
+from core.scoping import is_hub_request, org_filter
 from core.streaming import streaming_response
 from integrations.models import ShopifyConnection
 from integrations.services import pending_push_queryset
@@ -913,6 +913,21 @@ def _find_order(org_kwargs, request_data, prefer=None):
     return order, order_number, problem
 
 
+def _search_scope(request):
+    """Where a scan looked, for its "not found" (user, 2026-12-18): a phone
+    logged in to one store only sees that store's parcels, while a phone
+    paired with a Dispatch Hub laptop sees every Hub store's - so the
+    message says which."""
+    from core.models import Organization
+
+    if getattr(request, "org_all_stores", False):
+        return "all your stores"
+    if is_hub_request(request):
+        return "the Dispatch Hub"
+    name = Organization.objects.filter(id=request.organization_id).values_list("name", flat=True).first()
+    return name or "this store"
+
+
 def _ambiguous(raw_identifier, problem):
     return {"success": False, "reason": problem, "order_number": raw_identifier}
 
@@ -1086,7 +1101,10 @@ class ReturnRestockView(viewsets.ViewSet):
             return Response(_ambiguous(raw_identifier, problem))
         if order is not None and _returnable(order):
             _with_items(order)  # only a receivable parcel's lines are read
-        return Response(_lookup_return(order, raw_identifier))
+        result = _lookup_return(order, raw_identifier)
+        if result.get("reason") == "not_found":
+            result["searched_in"] = _search_scope(request)
+        return Response(result)
 
     @action(detail=False, methods=["post"], url_path="scan")
     def scan(self, request):

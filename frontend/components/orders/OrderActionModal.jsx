@@ -162,6 +162,10 @@ const CONFIRM_BY_ACTION = {
   },
 };
 
+// Values of Change Courier's / Move to Assigning Courier's picker that book
+// with Leopards - they get the Service dropdown (Overnight / OverLand).
+const LEOPARDS_COURIER_VALUES = new Set(["leopards", "leopards_oms", "push_to_leopards", "push_to_leopards_oms"]);
+
 // fromCard: the card the orders are in now - the confirm popup's title.
 // currentCourier: Change Courier's "Previous courier" line; currentTag:
 // Update Tag's "Previous tag" line; courierReason: Shipper Advice's
@@ -177,11 +181,20 @@ export default function OrderActionModal({ action, couriers, options, count, fro
   const [otherReason, setOtherReason] = useState("");
   // Update Tag's tags (City Issue uses CityInput).
   const [suggestions, setSuggestions] = useState([]);
+  // Book with Leopards: pieces for the orders booked now ("" = Booking
+  // Settings' Number of pieces) - integrations.leopards.services.piece_choice.
+  const [pieces, setPieces] = useState("");
+  // Leopards' service for the orders booked now - "" = Overnight (Leopards'
+  // default), "overland" = OverLand (integrations.leopards.services.
+  // service_choice). Shown wherever Leopards is the courier picked.
+  const [service, setService] = useState("");
 
   useEffect(() => {
     setValue("");
     setRemarks("");
     setOtherReason("");
+    setPieces("");
+    setService("");
   }, [action]);
 
   useEffect(() => {
@@ -206,14 +219,56 @@ export default function OrderActionModal({ action, couriers, options, count, fro
       button: "Confirm",
       result: "be updated",
     };
+    const leopards = action === "push_to_leopards" || action === "push_to_leopards_oms";
     return (
       <Modal open title={fromCard || confirm.title} onClose={onClose}>
         <p className="text-sm text-slate-700">Click to confirm</p>
+        {leopards ? (
+          <label className="mt-3 block">
+            <span className="mb-1 block text-xs font-medium text-slate-700">Service</span>
+            <select
+              value={service}
+              onChange={(e) => setService(e.target.value)}
+              className="w-full rounded-md border border-surface-border px-3 py-2 text-sm outline-none focus:border-brand-500"
+            >
+              <option value="">Overnight (default)</option>
+              <option value="overland">OverLand</option>
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">
+              Leopards Express Overnight, or Logistics OverLand (by road) - for the {orders} booked now.
+            </span>
+          </label>
+        ) : null}
+        {leopards ? (
+          <label className="mt-3 block">
+            <span className="mb-1 block text-xs font-medium text-slate-700">Pieces</span>
+            <select
+              value={pieces}
+              onChange={(e) => setPieces(e.target.value)}
+              className="w-full rounded-md border border-surface-border px-3 py-2 text-sm outline-none focus:border-brand-500"
+            >
+              <option value="">As in Booking Settings</option>
+              <option value="1">1 piece</option>
+              <option value="2">2 pieces</option>
+              <option value="3">3 pieces</option>
+              <option value="item">One per item</option>
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">
+              For the {orders} booked now. Never more than an order&apos;s items - each piece gets its own
+              airway bill (1/3, 2/3, 3/3).
+            </span>
+          </label>
+        ) : null}
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button loading={submitting} onClick={() => onSubmit({})}>
+          <Button
+            loading={submitting}
+            onClick={() =>
+              onSubmit(leopards ? { ...(pieces ? { pieces } : {}), ...(service ? { service } : {}) } : {})
+            }
+          >
             {confirm.button}
           </Button>
         </div>
@@ -226,8 +281,12 @@ export default function OrderActionModal({ action, couriers, options, count, fro
     field.optional ||
     (isCancelOther ? otherReason.trim().length > 0 : value.trim().length > 0);
 
+  // Change Courier / Move to Assigning Courier with Leopards picked.
+  const leopardsPicked = field.type === "option-select" && LEOPARDS_COURIER_VALUES.has(value);
+
   function submitParams() {
     if (field.type === "advice-select") return { advice: value, remarks };
+    if (leopardsPicked && service) return { [field.key]: value, service };
     if (field.type === "reason-select" && value === CANCEL_REASON_OTHER) {
       return { [field.key]: otherReason.trim().slice(0, 255) };
     }
@@ -325,6 +384,20 @@ export default function OrderActionModal({ action, couriers, options, count, fro
                 </option>
               ))}
             </select>
+            {leopardsPicked ? <label className="mt-3 block">
+            <span className="mb-1 block text-xs font-medium text-slate-700">Service</span>
+            <select
+              value={service}
+              onChange={(e) => setService(e.target.value)}
+              className="w-full rounded-md border border-surface-border px-3 py-2 text-sm outline-none focus:border-brand-500"
+            >
+              <option value="">Overnight (default)</option>
+              <option value="overland">OverLand</option>
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">
+              Leopards Express Overnight, or Logistics OverLand (by road) - for the {orders} booked now.
+            </span>
+          </label> : null}
             {action === "move_to_assigning" ? (
               <p className="mt-2 text-xs text-slate-500">
                 The order is booked with this courier and moves to Assigning Courier.

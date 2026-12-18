@@ -500,7 +500,7 @@ export default function ScanPanel({
                 {entry.success
                   ? renderSuccess?.(entry) || "Done"
                   : entry.reason === "not_found"
-                    ? "No order with that number"
+                    ? `No order with that number${entry.searched_in ? ` in ${entry.searched_in}` : ""}`
                     : entry.reason}
               </span>
               <span className="ml-auto shrink-0 text-[10px] uppercase tracking-wide opacity-60">

@@ -11,7 +11,6 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
   const [form, setForm] = useState({
     origin_city_id: "",
     default_weight_grams: 500,
-    default_shipment_type: "",
     default_notes: "",
     pieces_per_booking: 1,
     load_sheet_courier_name: "",
@@ -24,16 +23,14 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
     setForm({
       origin_city_id: status.origin_city_id ? String(status.origin_city_id) : "",
       default_weight_grams: status.default_weight_grams ?? 500,
-      default_shipment_type: status.default_shipment_type || "",
       default_notes: status.default_notes || "",
-      pieces_per_booking: status.pieces_per_booking || 1,
+      pieces_per_booking: status.pieces_per_booking ?? 1,
       load_sheet_courier_name: status.load_sheet_courier_name || "",
       load_sheet_courier_code: status.load_sheet_courier_code || "",
     });
   }, [
     status.origin_city_id,
     status.default_weight_grams,
-    status.default_shipment_type,
     status.default_notes,
     status.pieces_per_booking,
     status.load_sheet_courier_name,
@@ -105,16 +102,8 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
         <span className="mt-1 block text-xs text-slate-500">Used when none of an order&apos;s items has a weight.</span>
       </label>
 
-      <label className="block">
-        <span className="mb-1 block text-xs font-medium text-slate-600">Shipment type</span>
-        <input
-          value={form.default_shipment_type}
-          maxLength={50}
-          onChange={(e) => setForm((f) => ({ ...f, default_shipment_type: e.target.value }))}
-          placeholder="Leave empty for Leopards' default (overnight)"
-          className={INPUT}
-        />
-      </label>
+      {/* Shipment type: picked per booking in Assign Courier now
+          (Service: Overnight / OverLand) - user, 2026-12-18. */}
 
       <label className="block">
         <span className="mb-1 block text-xs font-medium text-slate-600">Notes for the rider</span>
@@ -138,11 +127,14 @@ export default function SettingsCard({ status, onChanged, onError, onNotice }) {
           <option value={1}>1 piece (default)</option>
           <option value={2}>2 pieces</option>
           <option value={3}>3 pieces</option>
+          <option value={0}>One per item</option>
         </select>
         <span className="mt-1 block text-xs text-slate-500">
           How many parcels an order with more than one item is sent as - never more than the order&apos;s
-          items, so a 1-item order is always 1 piece. Each piece gets its own airway bill (1/3, 2/3, 3/3) on
-          the same tracking number. Used for new bookings only.
+          items, so a 1-item order is always 1 piece. &quot;One per item&quot;: as many pieces as the order has
+          items (5 items = 1/5 … 5/5, up to 20). Each piece gets its own airway bill on the same tracking
+          number. The default for new bookings - Book with Leopards can pick another for the orders it
+          books.
         </span>
       </label>
 

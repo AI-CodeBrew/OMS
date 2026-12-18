@@ -437,15 +437,52 @@ def _piece_count(order):
     return sum(item.quantity for item in order.items.all()) or 1
 
 
-PIECE_CHOICES = (1, 2, 3)
+# Number of pieces (user, 2026-12-17): 1, 2 or 3, or ONE_PER_ITEM - a
+# waybill per item of the order ("add one per item option"). Stored as 0.
+ONE_PER_ITEM = 0
+PIECE_CHOICES = (ONE_PER_ITEM, 1, 2, 3)
+# One per item never goes past this many pieces.
+MAX_PIECES = 20
 
 
-def _booking_pieces(order, connection):
-    """bookPacket's booked_packet_no_piece: the Booking Settings' Number of
-    pieces (1-3), never more than the order's own quantity - a 1-item order
-    always goes as 1 piece (user, 2026-12-17)."""
-    wanted = connection.pieces_per_booking if connection.pieces_per_booking in PIECE_CHOICES else 1
-    return max(1, min(wanted, _piece_count(order)))
+# Leopards' services (user, 2026-12-18: "Logistics -> OverLand, Express ->
+# ... Overnight"), picked in Assign Courier. Values as Leopards' own city
+# list (getAllCities) names them. Overnight is Leopards' default, so it's
+# booked exactly as before - with no shipment_type.
+OVERNIGHT = "OVERNIGHT"
+OVERLAND = "OVERLAND"
+SERVICE_LABELS = {OVERNIGHT: "Overnight", OVERLAND: "OverLand"}
+
+
+def service_choice(value):
+    """OVERNIGHT / OVERLAND from a request ("overnight", "overland" ...), or
+    None when there's none or it isn't one (-> Overnight)."""
+    raw = str(value or "").strip().upper().replace(" ", "")
+    return raw if raw in SERVICE_LABELS else None
+
+
+def piece_choice(value):
+    """A pieces choice from a request ("item"/"0", "1"-"3"), or None when
+    there's none or it isn't one."""
+    raw = str(value if value is not None else "").strip().lower()
+    if raw in ("item", "per_item", "one_per_item", "0"):
+        return ONE_PER_ITEM
+    if raw in ("1", "2", "3"):
+        return int(raw)
+    return None
+
+
+def _booking_pieces(order, connection, choice=None):
+    """bookPacket's booked_packet_no_piece: `choice` (picked for this
+    booking in Book with Leopards) or else the Booking Settings' Number of
+    pieces - 1, 2, 3 or one per item - never more than the order's own
+    quantity, so a 1-item order always goes as 1 piece (user, 2026-12-17)."""
+    if choice not in PIECE_CHOICES:
+        choice = connection.pieces_per_booking if connection.pieces_per_booking in PIECE_CHOICES else 1
+    items = _piece_count(order)
+    if choice == ONE_PER_ITEM:
+        return max(1, min(items, MAX_PIECES))
+    return max(1, min(choice, items))
 
 
 def _order_weight(order, connection):
@@ -615,7 +652,7 @@ def _item_count(order):
     return str(max(sum(int(item.quantity or 0) for item in order.items.all()), 1))
 
 
-def _build_packet(order, connection, city, reference, shipper):
+def _build_packet(order, connection, city, reference, shipper, pieces=None, service=None):
     """The bookPacket body. `shipper` is None for a booking through the
     store's own Leopards account (Leopards fills the shipper in from the
     account: "self"), or store_shipper()'s dict for FynkTech's account."""
@@ -658,7 +695,7 @@ def _build_packet(order, connection, city, reference, shipper):
         "booked_packet_vol_weight_w": 0,
         "booked_packet_vol_weight_h": 0,
         "booked_packet_vol_weight_l": 0,
-        "booked_packet_no_piece": _booking_pieces(order, connection),
+        "booked_packet_no_piece": _booking_pieces(order, connection, pieces),
         "booked_packet_collect_amount": _cod_amount(order),
         "booked_packet_order_id": reference,
         "origin_city": origin,
@@ -671,7 +708,10 @@ def _build_packet(order, connection, city, reference, shipper):
         "consignment_phone_three": "",
         "consignment_address": address[:500],
         "special_instructions": _special_instructions(order, connection),
-        "shipment_type": connection.default_shipment_type or "",
+        # OverLand when picked in Assign Courier; otherwise none at all -
+        # Leopards' default, Overnight, as every booking before 2026-12-18.
+        # (Booking Settings' old free-text "Shipment type" is no longer used.)
+        "shipment_type": OVERLAND if service == OVERLAND else "",
         # An object in Leopards' newer payload (was a list).
         "custom_data": {},
         "return_address": "",
@@ -686,7 +726,8 @@ def _build_packet(order, connection, city, reference, shipper):
 
 # --------------------------------------------------------------- Booking --
 
-def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, via_platform=False):
+def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, via_platform=False, pieces=None,
+                service=None):
     """Books one or many orders with Leopards - the handler behind "Book with
     Leopards" (oms/views.py's bulk_action special-cases
     action="push_to_leopards" and calls this directly). One bookPacket call
@@ -773,7 +814,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
 
         try:
             reference = _next_reference(order)
-            packet = _build_packet(order, connection, city, reference, shipper)
+            packet = _build_packet(order, connection, city, reference, shipper, pieces, service)
         except LeopardsBookingError as exc:
             results.append({**base, "success": False, "error": str(exc)})
             continue
@@ -806,6 +847,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
                 actor_user_id=actor_user_id, via_platform=via_platform,
                 shipper_id=shipper["shipment_id"] if shipper else "",
                 pieces=packet["booked_packet_no_piece"],
+                service=OVERLAND if packet["shipment_type"] == OVERLAND else OVERNIGHT,
             )
             results.append({**base, "success": True})
         except Exception as exc:  # noqa: BLE001 - one order's failure must not lose the rest
@@ -822,7 +864,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
 
 
 def _finalize_booking(order, *, reference, tracking_number, slip_link, courier, actor_user_id,
-                      via_platform=False, shipper_id="", pieces=1):
+                      via_platform=False, shipper_id="", pieces=1, service=OVERNIGHT):
     """Saves the shipment row FIRST, so a failure in the local transition
     below never loses the CN. Then moves the order through Booking Pending
     to Ready to Print in one atomic block."""
@@ -835,6 +877,7 @@ def _finalize_booking(order, *, reference, tracking_number, slip_link, courier, 
         tracking_number=tracking_number,
         slip_link=slip_link[:500],
         pieces=pieces or 1,
+        service=service or OVERNIGHT,
         shipper_id=str(shipper_id or ""),
         status_label="Booked",
         is_active=True,
@@ -847,6 +890,8 @@ def _finalize_booking(order, *, reference, tracking_number, slip_link, courier, 
     with transaction.atomic():
         order = oms_services.book_with_courier(
             order, courier_id=courier.id, tracking_number=tracking_number, actor_user_id=actor_user_id,
+            note=f"Leopards service: {SERVICE_LABELS.get(service, 'Overnight')}"
+            + (f", {pieces} pieces" if (pieces or 1) > 1 else ""),
         )
         oms_services.advance_booking_confirmed(order, actor_user_id=actor_user_id)
     return order

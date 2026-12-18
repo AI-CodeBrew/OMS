@@ -1861,7 +1861,9 @@ class OrderViewSet(viewsets.ModelViewSet):
                     {"detail": "Pick the courier to book with instead."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            return Response({"results": self._change_courier(request, order_ids, target)})
+            # Leopards picked: its Service (Overnight / OverLand) goes along.
+            extra = {"service": params.get("service")} if target[0] in ("push_to_leopards", "push_to_leopards_oms") else {}
+            return Response({"results": self._change_courier(request, order_ids, target, extra=extra)})
 
         handler = BULK_ACTIONS.get(action_name)
         if not handler:
@@ -1904,7 +1906,7 @@ class OrderViewSet(viewsets.ModelViewSet):
         ]
         return ids, refused
 
-    def _change_courier(self, request, order_ids, target):
+    def _change_courier(self, request, order_ids, target, extra=None):
         """Cancels each order's booking with its current courier, then books
         it with the picked one. The old booking goes first, and an order
         whose courier won't cancel (already picked up, API down) is left
@@ -1973,7 +1975,7 @@ class OrderViewSet(viewsets.ModelViewSet):
 
         # force: the stock these orders held was only just put back by the
         # cancel above - they already had it.
-        params = {**booking_params, "force": True}
+        params = {**booking_params, **(extra or {}), "force": True}
         if booking_action in COURIER_BATCH_ACTIONS:
             booked = self._courier_batch_action(request, booking_action, unbooked, params)
         else:
@@ -2064,6 +2066,12 @@ class OrderViewSet(viewsets.ModelViewSet):
                     lambda ids=ids, org_id=org_id, via_platform=via_platform: leopards_services.book_orders(
                         org_id, ids, actor_user_id=request.user_id,
                         force=bool(params.get("force")), via_platform=via_platform,
+                        # Picked in Book with Leopards for these orders only;
+                        # none -> the Booking Settings' Number of pieces.
+                        pieces=leopards_services.piece_choice((params or {}).get("pieces")),
+                        # Overnight (default) / OverLand, picked in Assign
+                        # Courier for these orders.
+                        service=leopards_services.service_choice((params or {}).get("service")),
                     ),
                 )
             elif action_name in ("push_to_barqraftar", "push_to_barqraftar_oms"):

@@ -51,10 +51,12 @@ class LeopardsConnection(TenantScopedModel):
     # no note the order's products go there too - see
     # services._special_instructions.
     default_notes = models.CharField(max_length=255, blank=True, default="")
-    # How many pieces (parcels) a booking goes as - 1, 2 or 3 (user,
-    # 2026-12-17). Never more than the order's own quantity (services.
-    # _booking_pieces), so a 1-item order is always 1 piece. Leopards prints
-    # one waybill per piece, "1/3", "2/3", "3/3", all on one tracking number.
+    # How many pieces (parcels) a booking goes as - 1, 2 or 3, or 0 = one
+    # per item of the order (user, 2026-12-17). Never more than the order's
+    # own quantity (services._booking_pieces), so a 1-item order is always 1
+    # piece; Book with Leopards can pick another for the orders it books.
+    # Leopards prints one waybill per piece, "1/3", "2/3", "3/3", all on one
+    # tracking number.
     pieces_per_booking = models.PositiveSmallIntegerField(default=1, db_default=1)
     # Leopards' generateLoadSheet asks for a courier name and code on every
     # sheet. Editable here since what it wants in them isn't documented.
@@ -120,6 +122,11 @@ class LeopardsShipment(TenantScopedModel):
     # Pieces it was booked as (booked_packet_no_piece) - the airway bill
     # print needs one waybill per piece (views.render_airway_bills).
     pieces = models.PositiveSmallIntegerField(default=1, db_default=1)
+    # Leopards service it was booked as (user, 2026-12-18): "OVERNIGHT" (the
+    # default, Express) or "OVERLAND" (Logistics) - picked in Assign Courier
+    # (Book with Leopards / Change Courier). Blank on older bookings, which
+    # all went as Overnight.
+    service = models.CharField(max_length=20, blank=True, default="", db_default="")
     # The Leopards shipper (shipment_id) the parcel was booked under - set
     # only for bookings through FynkTech's account (OMS Courier).
     shipper_id = models.CharField(max_length=30, blank=True, default="")
