@@ -20,6 +20,35 @@ async function request(url, options = {}) {
   return data;
 }
 
+// A FormData upload with progress - fetch() can't report how much of the
+// body has gone yet, an XMLHttpRequest can. onProgress(fraction 0..1).
+function uploadWithProgress(url, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    const headers = { ...authService.getAuthHeaders() };
+    delete headers["Content-Type"]; // the browser sets the multipart boundary
+    Object.entries(headers).forEach(([key, value]) => {
+      if (value !== undefined && value !== null) xhr.setRequestHeader(key, value);
+    });
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.error || data.detail || "Request failed"));
+    };
+    xhr.onerror = () => reject(new Error("Failed to fetch - check the connection and try again."));
+    xhr.send(form);
+  });
+}
+
 const receivingsService = {
   // {receivings, counts, couriers, grouped} - in the Dispatch Hub also
   // {hub: true, stores: [{id, name}]}. store (Hub only): "" every one,
@@ -33,8 +62,9 @@ const receivingsService = {
   },
 
   // files: File[] from the gallery picker. store (Hub only): "hub" for the
-  // Hub's own, or a Hub store's id. Answers {receiving}.
-  create({ kind, courier, receivedOn, note, files, store }) {
+  // Hub's own, or a Hub store's id. onProgress(fraction): how much of the
+  // upload has gone. Answers {receiving}.
+  create({ kind, courier, receivedOn, note, files, store, onProgress }) {
     const form = new FormData();
     form.append("kind", kind);
     form.append("courier", courier || "");
@@ -42,9 +72,8 @@ const receivingsService = {
     form.append("note", note || "");
     if (store) form.append("store", store);
     files.forEach((file) => form.append("images", file, file.name));
-    // No Content-Type: the browser sets the multipart boundary itself
-    // (request() drops it for a FormData body).
-    return request(`${apiConfig.baseUrl}${API_ENDPOINTS.oms.receivings}`, { method: "POST", body: form });
+    // No Content-Type: the browser sets the multipart boundary itself.
+    return uploadWithProgress(`${apiConfig.baseUrl}${API_ENDPOINTS.oms.receivings}`, form, onProgress);
   },
 
   remove(id) {

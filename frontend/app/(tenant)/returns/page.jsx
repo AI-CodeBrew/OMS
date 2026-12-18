@@ -17,6 +17,8 @@ import { isTouchDevice, preloadBarcodeCamera, primeBeeper, readScanMuted } from 
 import { describeReturnOutcome, SCAN_DESKS } from "../../../lib/scanDesks";
 import { usePhoneScanStore } from "../../../lib/phoneScanSession";
 import ReturnBreakdownModal from "../../../components/wms/ReturnBreakdownModal";
+import { ReturnTallySummary } from "../../../components/wms/ReturnTallyChips";
+import { REPEAT_MESSAGE, useReturnTally } from "../../../lib/returnTally";
 import ReturnsImportModal from "../../../components/wms/ReturnsImportModal";
 import Modal from "../../../components/shared/Modal";
 import TrackingLink from "../../../components/shared/TrackingLink";
@@ -114,6 +116,10 @@ export default function ReturnsPage() {
   const [notice, setNotice] = useState("");
   // The parcel being counted in the receive popup: { orderNumber, lines }.
   const [receiving, setReceiving] = useState(null);
+  // The Scan popup's running summary (lib/returnTally) - fresh each time it
+  // opens, shown as chips inside it and as a summary when it closes.
+  const tally = useReturnTally();
+  const [scanSummary, setScanSummary] = useState(null);
   // The Scan popup (Awaiting Scan's Scan button).
   const [scanOpen, setScanOpen] = useState(false);
   // Scan on a phone: the full-screen camera straight away (CameraScanner) -
@@ -231,6 +237,7 @@ export default function ReturnsPage() {
   // paired by its QR code.
   function openScan() {
     if (!isTouchDevice()) {
+      tally.reset();
       setScanOpen(true);
       return;
     }
@@ -286,6 +293,9 @@ export default function ReturnsPage() {
     setNotice("");
     try {
       const result = await wmsService.scanReturn({ orderNumber, orderId, breakdown });
+      // Only a parcel scanned in the popup counts there (receiving.code) -
+      // not a row's own Receive button.
+      if (receiving.code) tally.noteReceive(orderNumber, result, receiving.code);
       if (result.success) {
         setReceiving(null);
         setNotice(`${orderNumber} — ${describeReturnOutcome(result)}`);
@@ -294,6 +304,7 @@ export default function ReturnsPage() {
         setError(`${orderNumber} — ${result.reason}`);
       }
     } catch (err) {
+      if (receiving.code) tally.noteReceive(orderNumber, { success: false, reason: err.message || "Receive failed" }, receiving.code);
       setError(err.message || "Receive failed");
     }
   }
@@ -531,12 +542,21 @@ export default function ReturnsPage() {
         </div>
       </div>
 
-      <Modal open={scanOpen} onClose={() => setScanOpen(false)} title="Scan" width="max-w-md">
+      <Modal
+        open={scanOpen}
+        onClose={() => {
+          setScanOpen(false);
+          if (tally.summary.scanned) setScanSummary(tally.summary);
+        }}
+        title="Scan"
+        width="max-w-md"
+      >
         <ScanPanel
           {...SCAN_DESKS.returns}
           // This device's camera ("Use this device's camera") counts and
           // receives on its own screen - the list refreshes when it closes.
           onAfterSuccess={load}
+          tally={tally}
           onScan={async (trackingNumber) => {
             // This device's camera keeps reading while the count popup is open -
             // the next parcel must not replace the one being counted.
@@ -547,12 +567,28 @@ export default function ReturnsPage() {
                 reason: `Finish counting ${receiving.orderNumber} first`,
               };
             }
+            // Counted already in this session - "Already scanned", with
+            // the tracking number, and not counted again.
+            if (tally.isRepeat(trackingNumber)) {
+              tally.noteRepeat();
+              return { success: false, order_number: trackingNumber, reason: REPEAT_MESSAGE };
+            }
             const result = await wmsService.lookupReturn({ trackingNumber });
+            if (result.success && tally.isRepeat("", result.order_number)) {
+              tally.noteRepeat();
+              return { success: false, order_number: trackingNumber, reason: `${REPEAT_MESSAGE} (${result.order_number})` };
+            }
+            tally.noteLookup(trackingNumber, result);
             // Found and receivable: count it in the popup. The lookup
             // resolved the tracking number to the real order, so the
             // receive goes against that exact order (its id).
             if (result.success) {
-              setReceiving({ orderNumber: result.order_number, orderId: result.order_id, lines: result.lines || [] });
+              setReceiving({
+                orderNumber: result.order_number,
+                orderId: result.order_id,
+                lines: result.lines || [],
+                code: trackingNumber,
+              });
             }
             return result;
           }}
@@ -572,7 +608,30 @@ export default function ReturnsPage() {
       ) : null}
 
       {/* After the Scan popup, so the count popup opens on top of it. */}
-      <ReturnBreakdownModal request={receiving} onConfirm={confirmReceive} onClose={() => setReceiving(null)} />
+      <ReturnBreakdownModal
+        request={receiving}
+        onConfirm={confirmReceive}
+        onClose={() => {
+          if (receiving?.code) tally.noteCancel(receiving.orderNumber);
+          setReceiving(null);
+        }}
+      />
+
+      {/* The Scan popup's summary, when it closes (lib/returnTally). */}
+      <Modal
+        open={Boolean(scanSummary)}
+        onClose={() => setScanSummary(null)}
+        title="Scanning summary"
+        width="max-w-md"
+        footer={<Button onClick={() => setScanSummary(null)}>Done</Button>}
+      >
+        <ReturnTallySummary summary={scanSummary} />
+        {scanSummary?.counting ? (
+          <p className="mt-3 text-xs text-amber-700">
+            {scanSummary.counting} found but still being counted or recorded.
+          </p>
+        ) : null}
+      </Modal>
 
       {camera ? (
         <CameraScanner deskId="returns" muted={camera.muted} onEntry={noteCameraEntry} onClose={closeCamera} />

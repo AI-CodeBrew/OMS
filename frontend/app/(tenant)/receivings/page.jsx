@@ -6,6 +6,25 @@ import DateInput, { formatDmy } from "../../../components/shared/DateInput";
 import Modal from "../../../components/shared/Modal";
 import usePageAccess from "../../../lib/usePageAccess";
 import receivingsService from "../../../services/receivingsService";
+import { shrinkImage } from "../../../lib/shrinkImage";
+import { isTouchDevice } from "../../../components/wms/barcodeCamera";
+import PhotoCamera from "../../../components/shared/PhotoCamera";
+
+// "Take photo": OMS's own camera (components/shared/PhotoCamera) - it stays
+// open, so 4-5 pictures are taken one after another, each added here as it's
+// taken (user, 2026-12-18). The phone's camera app (capture input) is kept as
+// the fallback when that camera can't start. Shown on touch devices only.
+function CameraIcon({ className = "h-6 w-6" }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
+      <path
+        d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.1l1.3-2h6.2l1.3 2h2.1A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"
+        strokeLinejoin="round"
+      />
+      <circle cx="12" cy="13" r="3.5" />
+    </svg>
+  );
+}
 
 // In the Dispatch Hub: the Hub's own receivings (the `store` value the
 // backend reads, oms/receivings_api.py HUB_OWNER).
@@ -265,8 +284,16 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
   const [note, setNote] = useState("");
   const [files, setFiles] = useState([]); // [{file, url}]
   const [saving, setSaving] = useState(false);
+  // While saving: "Preparing 2/5…", "Uploading 40%…", then "Saving…".
+  const [stage, setStage] = useState("");
   const [error, setError] = useState("");
   const inputRef = useRef(null);
+  const cameraRef = useRef(null);
+  // A phone / tablet gets "Take photo" too (worked out after mounting, so
+  // the first render matches the server's).
+  const [canUseCamera, setCanUseCamera] = useState(false);
+  useEffect(() => setCanUseCamera(isTouchDevice()), []);
+  const [cameraOpen, setCameraOpen] = useState(false);
   // Previews are freed one by one on Remove, and the rest when the popup closes.
   const filesRef = useRef(files);
   filesRef.current = files;
@@ -275,6 +302,12 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
   function onPick(e) {
     const picked = Array.from(e.target.files || []);
     e.target.value = "";
+    addFiles(picked);
+  }
+
+  // Gallery picks, the phone camera app's picture, and each picture the
+  // in-page camera takes all come in here.
+  function addFiles(picked) {
     setError("");
     const problems = [];
     const ok = picked.filter((file) => {
@@ -313,18 +346,29 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
     setSaving(true);
     setError("");
     try {
+      // Shrunk one at a time - all at once would hold every full-size photo
+      // in a phone's memory together (lib/shrinkImage).
+      const ready = [];
+      for (let i = 0; i < files.length; i += 1) {
+        setStage(`Preparing ${i + 1}/${files.length}…`);
+        ready.push(await shrinkImage(files[i].file));
+      }
+      setStage("Uploading 0%…");
       const data = await receivingsService.create({
         kind,
         courier,
         receivedOn,
         note,
-        files: files.map((f) => f.file),
+        files: ready,
         store: stores ? store : undefined,
+        onProgress: (fraction) =>
+          setStage(fraction >= 1 ? "Saving…" : `Uploading ${Math.round(fraction * 100)}%…`),
       });
       onSaved(data.receiving);
     } catch (err) {
       setError(err.message || "Couldn't save the pictures");
       setSaving(false);
+      setStage("");
     }
   }
 
@@ -340,7 +384,7 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
             Cancel
           </Button>
           <Button onClick={onSave} loading={saving} disabled={!files.length}>
-            {saving ? "Uploading…" : `Save${files.length ? ` ${files.length} picture${files.length === 1 ? "" : "s"}` : ""}`}
+            {saving ? stage || "Uploading…" : `Save${files.length ? ` ${files.length} picture${files.length === 1 ? "" : "s"}` : ""}`}
           </Button>
         </>
       }
@@ -402,6 +446,17 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
         <div>
           <span className="text-xs font-medium text-slate-700">Pictures</span>
           <input ref={inputRef} type="file" accept="image/*" multiple onChange={onPick} className="hidden" />
+          <input ref={cameraRef} type="file" accept="image/*" capture="environment" onChange={onPick} className="hidden" />
+          <PhotoCamera
+            open={cameraOpen}
+            remaining={MAX_IMAGES - files.length}
+            onCapture={(file) => addFiles([file])}
+            onClose={() => setCameraOpen(false)}
+            onFallback={() => {
+              setCameraOpen(false);
+              cameraRef.current?.click();
+            }}
+          />
           {files.length ? (
             <div className="mt-1 grid grid-cols-3 gap-2 sm:grid-cols-4">
               {files.map((f, i) => (
@@ -419,6 +474,16 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
                   ) : null}
                 </div>
               ))}
+              {files.length < MAX_IMAGES && !saving && canUseCamera ? (
+                <button
+                  type="button"
+                  onClick={() => setCameraOpen(true)}
+                  className="flex aspect-square flex-col items-center justify-center gap-1 rounded-md border-2 border-dashed border-surface-border text-xs font-medium text-slate-500 hover:border-brand-500 hover:text-brand-700"
+                >
+                  <CameraIcon className="h-6 w-6" />
+                  Take photo
+                </button>
+              ) : null}
               {files.length < MAX_IMAGES && !saving ? (
                 <button
                   type="button"
@@ -426,20 +491,33 @@ function ReceivingModal({ kind, couriers, stores, defaultStore, onClose, onSaved
                   className="flex aspect-square flex-col items-center justify-center rounded-md border-2 border-dashed border-surface-border text-xs font-medium text-slate-500 hover:border-brand-500 hover:text-brand-700"
                 >
                   <span className="text-xl leading-none">+</span>
-                  Add more
+                  {canUseCamera ? "Gallery" : "Add more"}
                 </button>
               ) : null}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              className="mt-1 flex w-full flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-surface-border px-4 py-8 text-sm text-slate-500 hover:border-brand-500 hover:text-brand-700"
-            >
-              <KindIcon kind={kind} className="h-7 w-7" />
-              <span className="font-medium">Choose from gallery</span>
-              <span className="text-xs text-slate-400">Any picture - JPG, PNG, WEBP, HEIC… · up to {MAX_IMAGES}, 15 MB each</span>
-            </button>
+            <div className={`mt-1 grid gap-2 ${canUseCamera ? "grid-cols-2" : "grid-cols-1"}`}>
+              {canUseCamera ? (
+                <button
+                  type="button"
+                  onClick={() => setCameraOpen(true)}
+                  className="flex w-full flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-surface-border px-4 py-8 text-sm text-slate-500 hover:border-brand-500 hover:text-brand-700"
+                >
+                  <CameraIcon className="h-7 w-7" />
+                  <span className="font-medium">Take photo</span>
+                  <span className="text-xs text-slate-400">Several in a row</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => inputRef.current?.click()}
+                className="flex w-full flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-surface-border px-4 py-8 text-sm text-slate-500 hover:border-brand-500 hover:text-brand-700"
+              >
+                <KindIcon kind={kind} className="h-7 w-7" />
+                <span className="font-medium">Choose from gallery</span>
+                <span className="text-xs text-slate-400">Any picture - JPG, PNG, WEBP, HEIC… · up to {MAX_IMAGES}, 15 MB each</span>
+              </button>
+            </div>
           )}
         </div>
 

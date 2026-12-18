@@ -4,6 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CameraViewport, CheckIcon, CloseIcon, CrossIcon, useBarcodeCamera, useBeeper } from "./barcodeCamera";
 import ReturnBreakdownModal from "./ReturnBreakdownModal";
 import { describeScanOutcome, notATrackingNumber, SCAN_DESKS } from "../../lib/scanDesks";
+import { REPEAT_MESSAGE, useReturnTally } from "../../lib/returnTally";
+import ReturnTallyChips, { ReturnTallySummary } from "./ReturnTallyChips";
 
 const MIN_CODE_LENGTH = 3;
 // The camera re-reads a barcode on every frame it's in view, so the same code
@@ -77,6 +79,10 @@ export default function PhoneScanner({
   const [history, setHistory] = useState([]);
   const [manualCode, setManualCode] = useState("");
   const manualInputRef = useRef(null);
+  // The Returns desk's running summary (lib/returnTally) - blue chips while
+  // scanning, and the whole summary when ✕ is pressed.
+  const tally = useReturnTally();
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   const beep = useBeeper(muted);
   const deskRef = useRef(desk);
@@ -153,19 +159,36 @@ export default function PhoneScanner({
     vibrate(success ? 80 : [200, 80, 200]);
   }
 
+  // A parcel scanned again once it's counting or received in this session:
+  // "Already scanned", with the tracking number as scanned - never counted
+  // again (lib/returnTally). `entryId`: the row its lookup already made.
+  function showRepeat(code, orderNumber = "", entryId = null) {
+    tally.noteRepeat();
+    const id = entryId || newEntryId();
+    const message = orderNumber && orderNumber !== code ? `${REPEAT_MESSAGE} (${orderNumber})` : REPEAT_MESSAGE;
+    if (entryId) updateEntry(entryId, { tone: "info", title: code, message, retry: null });
+    else setHistory((list) => [{ id, code, title: code, tone: "info", message, at: new Date() }, ...list].slice(0, HISTORY_LIMIT));
+    showCard(id, { tone: "info", title: code, message });
+    beep("error");
+    vibrate([60, 60, 60]);
+  }
+
   // A scan call's answer.
   function settleScan(entryId, deskId, code, response) {
     const deskConfig = SCAN_DESKS[deskId];
     const entry = { ...response, order_number: response.order_number || code };
-    // Confirmed a moment ago and still being recorded: its lookup can't see
-    // that yet, and a second count would only fail.
-    if (entry.success && deskConfig.phoneCount && receivingRef.current.has(entry.order_number)) {
-      const message = "Already being received - its result will show in the list.";
-      updateEntry(entryId, { tone: "info", title: entry.order_number, message });
-      showCard(entryId, { tone: "info", title: entry.order_number, message });
-      beep("error");
+    // Confirmed a moment ago and still being recorded, or already counted in
+    // this session (found by another of its codes): its lookup can't see that
+    // yet, and a second count would only fail.
+    if (
+      entry.success &&
+      deskConfig.phoneCount &&
+      (receivingRef.current.has(entry.order_number) || tally.isRepeat("", entry.order_number))
+    ) {
+      showRepeat(code, entry.order_number, entryId);
       return;
     }
+    if (deskConfig.phoneCount) tally.noteLookup(code, entry);
     // Found, but only received once it's counted on this phone. The lookup's
     // order id goes with the receive, so it can't land on another store's
     // order with the same number (Dispatch Hub).
@@ -173,7 +196,7 @@ export default function PhoneScanner({
       showCard(entryId, null);
       countEntryRef.current = entryId;
       updateEntry(entryId, { title: entry.order_number, message: "Counting on this phone…" });
-      setCounting({ orderNumber: entry.order_number, orderId: entry.order_id, lines: entry.lines || [] });
+      setCounting({ orderNumber: entry.order_number, orderId: entry.order_id, lines: entry.lines || [], code });
       beep("success");
       vibrate(80);
       return;
@@ -186,6 +209,12 @@ export default function PhoneScanner({
   // passes that row (`entryId`) and the desk it was scanned for.
   function runScan(code, { manual = false, deskId = deskRef.current.id, entryId: retryOf = null } = {}) {
     if (!SCAN_DESKS[deskId]) return;
+    // Counted already in this session - said so, without asking the server.
+    if (!retryOf && SCAN_DESKS[deskId].phoneCount && tally.isRepeat(code)) {
+      lastCodeRef.current = { code, at: Date.now() };
+      showRepeat(code);
+      return;
+    }
 
     const run = runRef.current;
     const entryId = retryOf || newEntryId();
@@ -227,7 +256,7 @@ export default function PhoneScanner({
   // Records a counted return in the background - from the count form's
   // Confirm, or a failed receive's Retry (`retrying`). Its row shows
   // "Receiving…" until the answer comes.
-  function sendReceive(entryId, orderNumber, breakdown, { orderId, retrying = false } = {}) {
+  function sendReceive(entryId, orderNumber, breakdown, { orderId, retrying = false, code = "" } = {}) {
     const run = runRef.current;
     receivingRef.current.set(orderNumber, entryId);
     updateEntry(entryId, { tone: "pending", title: orderNumber, message: "Receiving…", retry: null });
@@ -242,6 +271,13 @@ export default function PhoneScanner({
           return;
         }
         report("returns", entry);
+        // An earlier try most likely went through (see below) - counted with
+        // the count it was sent with.
+        tally.noteReceive(
+          orderNumber,
+          retrying && !entry.success && entry.reason === "Already received" ? { success: true, breakdown } : entry,
+          code
+        );
         if (retrying && !entry.success && entry.reason === "Already received") {
           // The earlier try most likely went through and only its answer was
           // lost - not a failure to show in red.
@@ -261,6 +297,7 @@ export default function PhoneScanner({
       })
       .catch((err) => {
         if (run !== runRef.current || endedSession(err)) return;
+        tally.noteReceive(orderNumber, { success: false, reason: err.message || "could not record this count" }, code);
         showOutcome(entryId, false, orderNumber, `Not received - ${err.message || "could not record this count."}`, {
           background: true,
           retry: { kind: "receive", orderNumber, orderId, breakdown },
@@ -282,7 +319,7 @@ export default function PhoneScanner({
     const entryId = countEntryRef.current;
     setCounting(null);
     countEntryRef.current = null;
-    sendReceive(entryId, current.orderNumber, breakdown, { orderId: current.orderId });
+    sendReceive(entryId, current.orderNumber, breakdown, { orderId: current.orderId, code: current.code });
   }
 
   // A failed row's Retry: the same request again, without scanning or
@@ -292,7 +329,7 @@ export default function PhoneScanner({
     if (!retry) return;
     if (retry.kind === "receive") {
       if (!receivingRef.current.has(retry.orderNumber)) {
-        sendReceive(entry.id, retry.orderNumber, retry.breakdown, { orderId: retry.orderId, retrying: true });
+        sendReceive(entry.id, retry.orderNumber, retry.breakdown, { orderId: retry.orderId, retrying: true, code: entry.code });
       }
       return;
     }
@@ -366,6 +403,7 @@ export default function PhoneScanner({
 
   // The count popup closed without a confirm - the parcel wasn't received.
   function cancelCount() {
+    tally.noteCancel(countingRef.current?.orderNumber);
     updateEntry(countEntryRef.current, { tone: "info", message: "Not received - the count was cancelled." });
     countEntryRef.current = null;
     setCounting(null);
@@ -412,6 +450,7 @@ export default function PhoneScanner({
   }, [restartCamera]);
 
   const field = (desk.field || "tracking number").toLowerCase();
+  const countDesk = Boolean(SCAN_DESKS[desk.id]?.phoneCount);
 
   return (
     <div className="fixed inset-0 z-[110] flex flex-col bg-black">
@@ -422,13 +461,16 @@ export default function PhoneScanner({
         </div>
         <button
           type="button"
-          onClick={onClose}
+          // The Returns desk shows its summary first (lib/returnTally).
+          onClick={() => (countDesk && tally.summary.scanned ? setSummaryOpen(true) : onClose())}
           aria-label="Close scanner"
           className="shrink-0 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
         >
           <CloseIcon />
         </button>
       </div>
+
+      {countDesk ? <ReturnTallyChips summary={tally.summary} dark className="px-4 pb-2" /> : null}
 
       <form onSubmit={submitManual} className="flex gap-2 px-4 pb-3">
         <input
@@ -490,6 +532,39 @@ export default function PhoneScanner({
         onClose={cancelCount}
         layerClassName="z-[120]"
       />
+
+      {summaryOpen ? (
+        <div className="fixed inset-0 z-[130] flex items-end justify-center bg-black/70 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-4 rounded-lg bg-slate-900 p-4 text-white shadow-xl">
+            <p className="text-sm font-semibold">Scanning summary</p>
+            <ReturnTallySummary summary={tally.summary} dark />
+            {tally.summary.counting ? (
+              <p className="text-xs text-amber-300">
+                {tally.summary.counting} still being recorded - their results show in the list.
+              </p>
+            ) : null}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setSummaryOpen(false)}
+                className="flex-1 rounded-md bg-white/10 px-4 py-2.5 text-sm font-semibold"
+              >
+                Keep scanning
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSummaryOpen(false);
+                  onClose();
+                }}
+                className="flex-1 rounded-md bg-brand-800 px-4 py-2.5 text-sm font-semibold"
+              >
+                Close scanner
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

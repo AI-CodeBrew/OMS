@@ -25,6 +25,7 @@ import datetime
 import logging
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 from django.db import transaction
 from django.db.models import Prefetch
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 MAX_IMAGES = 20
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
+# Pictures sent to Bunny at the same time (create).
+UPLOAD_WORKERS = 4
 LIST_LIMIT = 50
 KINDS = {key for key, _label in Receiving.KIND_CHOICES}
 # Load sheets and returns come from a courier; inventory may come from a
@@ -258,36 +261,59 @@ class ReceivingViewSet(viewsets.ViewSet):
                 return _error("Pick the Dispatch Hub or one of its stores.")
         else:
             store_id = request.organization_id
-        saved = []
+        # The pictures go to Bunny first - all at once (UPLOAD_WORKERS) and
+        # without this request holding one of the pool's 10 database
+        # connections meanwhile - then the rows are written in one short
+        # transaction (user, 2026-12-18: "pictures upload to bunny takes
+        # much time"). Both ids are made here, so each picture's Bunny path
+        # (models._receiving_image_upload_path) is known before any row is.
+        receiving = Receiving(
+            id=uuid.uuid4(),
+            organization_id=store_id,
+            kind=kind,
+            courier=courier,
+            received_on=received_on,
+            note=note,
+            created_by_user_id=getattr(request, "user_id", None),
+            created_by_email=getattr(request, "auth_email", "") or "",
+        )
+        images = [
+            ReceivingImage(
+                id=uuid.uuid4(),
+                organization_id=store_id,
+                receiving=receiving,
+                original_name=(upload.name or "")[:255],
+                content_type=_image_type(upload),
+                size=upload.size or 0,
+            )
+            for upload in uploads
+        ]
+        storage = ReceivingImage.file.field.storage
+        release_db_connection()
+        failed = None
+        with ThreadPoolExecutor(max_workers=min(UPLOAD_WORKERS, len(images))) as pool:
+            futures = [
+                pool.submit(image.file.save, _safe_name(upload.name), upload, save=False)
+                for image, upload in zip(images, uploads)
+            ]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception as exc:  # noqa: BLE001 - every picture is waited for, then cleaned up
+                    failed = failed or exc
+        saved = [image.file.name for image in images if image.file.name]
         try:
+            if failed is not None:
+                raise failed
             with transaction.atomic():
-                receiving = Receiving.all_objects.create(
-                    organization_id=store_id,
-                    kind=kind,
-                    courier=courier,
-                    received_on=received_on,
-                    note=note,
-                    created_by_user_id=getattr(request, "user_id", None),
-                    created_by_email=getattr(request, "auth_email", "") or "",
-                )
-                for upload in uploads:
-                    image = ReceivingImage(
-                        id=uuid.uuid4(),
-                        organization_id=store_id,
-                        receiving=receiving,
-                        original_name=(upload.name or "")[:255],
-                        content_type=_image_type(upload),
-                        size=upload.size or 0,
-                    )
-                    # Uploads to Bunny here; a failure rolls the rows back.
-                    image.file.save(_safe_name(upload.name), upload, save=False)
-                    saved.append(image.file.name)
-                    image.save()
+                receiving.save(force_insert=True)
+                for image in images:
+                    image.save(force_insert=True)
         except Exception:
             logger.exception("receivings: upload failed")
-            # Rows rolled back - don't leave the pictures already sent behind.
+            # Nothing was kept - don't leave the pictures already sent behind.
             for name in saved:
-                ReceivingImage.file.field.storage.delete(name)
+                storage.delete(name)
             return _error("Couldn't save the pictures - please try again.", status.HTTP_502_BAD_GATEWAY)
 
         receiving = self._receivings(request).get(id=receiving.id)

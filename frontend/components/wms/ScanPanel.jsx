@@ -13,6 +13,7 @@ import {
   useBeeper,
 } from "./barcodeCamera";
 import CameraScanner from "./CameraScanner";
+import ReturnTallyChips from "./ReturnTallyChips";
 import PhoneScanPairing from "./PhoneScanPairing";
 import { describeScanOutcome, SCAN_DESKS } from "../../lib/scanDesks";
 import {
@@ -98,6 +99,7 @@ export default function ScanPanel({
   decision,
   phoneCount,
   autoFocusInput = false,
+  tally = null,
 }) {
   // This device's camera (CameraScanner) only ever opens from an explicit tap
   // on Scan below - never on mount/default, so landing on the page doesn't
@@ -261,8 +263,20 @@ export default function ScanPanel({
   // A result the phone got without going through submit() - see claimPhoneDesk.
   // Refreshes the page's lists on a success, as a scan made here does - except
   // a counted desk's, whose page refreshes on returnRecordedAt itself.
+  // A paired phone's or this device's camera's result, into the Returns
+  // summary (`tally`, lib/returnTally): a receive's answer carries its count
+  // (breakdown) or "Already received"; anything else is a lookup.
+  function noteInTally(entry) {
+    if (!tally || !phoneCount) return;
+    const isReceive = Boolean(entry.breakdown || entry.restocked) || entry.reason === "Already received";
+    if (isReceive) tally.noteReceive(entry.order_number, entry, entry.order_number);
+    else if (entry.success && tally.isRepeat("", entry.order_number)) tally.noteRepeat();
+    else tally.noteLookup(entry.order_number, entry);
+  }
+
   function notePhoneEntry(response) {
     const entry = { ...response, scanned: true, at: new Date() };
+    noteInTally(entry);
     setResult(entry);
     setLog((prev) => [entry, ...prev].slice(0, 12));
     beep(entry.success ? "success" : "error");
@@ -307,6 +321,7 @@ export default function ScanPanel({
   // lists itself.
   function noteCameraEntry(response) {
     const entry = { ...response, scanned: true, at: new Date() };
+    noteInTally(entry);
     setResult(entry);
     setLog((prev) => [entry, ...prev].slice(0, 12));
     if (!entry.success) return;
@@ -482,6 +497,8 @@ export default function ScanPanel({
       {cameraOpen ? (
         <CameraScanner deskId={deskId} muted={muted} onEntry={noteCameraEntry} onClose={closeCamera} />
       ) : null}
+
+      {tally ? <ReturnTallyChips summary={tally.summary} className="mt-4" /> : null}
 
       {log.length > 0 ? (
         <div className="mt-4 space-y-1.5">
