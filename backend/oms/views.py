@@ -41,7 +41,7 @@ from integrations.models import ShopifyConnection, SmartlaneShipment
 from integrations.postex.exceptions import PostExBookingError
 from integrations.serializers import SmartlaneShipmentSerializer
 from integrations.services import InventorySyncError, create_order_on_shopify
-from wms.services import InsufficientStock
+from wms.services import InsufficientStock, stock_stop_stores
 
 from . import csv_report, customers, importers, order_importer, services
 from .error_labels import CITY_ISSUE
@@ -133,11 +133,6 @@ def _hub_push_to_smartlane(order, params, actor):
         via_platform=True,
     )
 
-
-# The Dispatch Hub's stock rule (no booking without stock in the store's
-# warehouse - see bulk_action). Off for now (2026-11-05, until every
-# store's stock is in WMS): set True to turn it back on.
-HUB_STOCK_CHECK_ENABLED = False
 
 _BOOKING_ACTIONS = {
     "push_to_smartlane", "push_to_postex", "push_to_postex_oms", "push_to_barqraftar", "push_to_barqraftar_oms",
@@ -1025,7 +1020,8 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], url_path="filter-options")
     def filter_options(self, request):
         """The choices of one list filter on the Orders page (`field`:
-        f_shop / f_city / f_province / f_courier) - over the orders the page
+        f_shop / f_city / f_province / f_courier / ..., or `store` - the
+        Dispatch Hub's Organization picker) - over the orders the page
         shows with every OTHER filter applied (tab, dates, search, ...), each
         with its order count. `q` narrows by name."""
         from .order_filters import OPTION_FIELDS, filter_options
@@ -1043,19 +1039,22 @@ class OrderViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], url_path="store-products")
     def store_products(self, request):
         """Dispatch Hub's Products picker: each distinct product in the
-        picked stores' orders (`store`, comma-separated ids - required) in
-        the current tab (`status`), with how many orders it's in, most
-        ordered first. `q` narrows by name. Capped, since it's a picker."""
-        params = request.query_params
+        picked stores' orders (`store`, comma-separated ids - required) that
+        the page shows - its tab, dates, search and other filters, like
+        filter_options - with how many orders it's in, most ordered first.
+        So a date range lists only that range's products (user, 2026-12-21).
+        `q` narrows by name. Capped, since it's a picker."""
+        params = request.query_params.copy()
         stores = [s.strip() for s in (params.get("store") or "").split(",") if s.strip()]
         if not stores:
             return Response({"results": [], "truncated": False})
-        orders = self._apply_filters(
-            Order.objects.filter(**org_filter(request)),
-            {"store": ",".join(stores), "status": params.get("status") or ""},
-        )
-        items = OrderItem.objects.filter(order_id__in=orders.values("id"))
         q = (params.get("q") or "").strip()
+        # Products are counted over the view without the Products filter
+        # itself, so ticking one doesn't hide the rest.
+        for key in ("q", "page", "page_size", "product"):
+            params.pop(key, None)
+        orders = self._apply_filters(Order.objects.filter(**org_filter(request)), params)
+        items = OrderItem.objects.filter(order_id__in=orders.values("id"))
         if q:
             items = items.filter(product_name__icontains=q)
         limit = 500
@@ -1818,16 +1817,20 @@ class OrderViewSet(viewsets.ModelViewSet):
         # "push_to_postex_oms" / "push_to_barqraftar_oms" are a store booking
         # its own orders through FynkTech's account (OMS Courier) - same
         # approval check.
-        # No booking without the stock for it - "process anyway" (force)
-        # isn't honoured; a short order stays in Approved, tagged Stock Not
-        # Available (services.flag_stock_shortages).
+        # An organization with "Stop If No Stock" on
+        # (Organization.stop_when_no_stock) gets no booking without the stock
+        # for it - "process anyway" (force) isn't honoured; a short order
+        # stays in Approved, tagged Stock Not Available
+        # (services.flag_stock_shortages). Any other organization's orders
+        # are booked whatever the stock: it's still deducted, so it can go
+        # negative.
         if action_name in _BOOKING_ACTIONS or action_name == "change_courier":
             params = {k: v for k, v in params.items() if k != "force"}
 
         # Limited stock goes to prepaid orders first, then oldest first
         # (services.allocate_stock); the orders it can't cover are refused
         # here, before any courier is asked.
-        # In the Dispatch Hub the check is strict: nothing reaches Assigning
+        # In the Dispatch Hub that check is strict: nothing reaches Assigning
         # Courier unless its stock is confirmed in the store's warehouse - a
         # store with no warehouse, or an item with no SKU, is refused too
         # (wms.services.check_order_stock). That covers both ways in: a
@@ -1835,16 +1838,9 @@ class OrderViewSet(viewsets.ModelViewSet):
         # Queue for dispatch on a Self Delivered order.
         stock_refused = []
         hub = is_hub_request(request)
-        if hub and not HUB_STOCK_CHECK_ENABLED and (
-            action_name in _BOOKING_ACTIONS or action_name == "change_courier"
-        ):
-            # Switched off for now: the hub books whatever the stock.
-            # force=True lets each courier's own check through too; stock
-            # is still deducted, so WMS can go negative.
-            params = {**params, "force": True}
-        elif action_name in _BOOKING_ACTIONS:
+        if action_name in _BOOKING_ACTIONS:
             order_ids, stock_refused = self._allocate_stock(request, order_ids, strict=hub)
-        elif hub and HUB_STOCK_CHECK_ENABLED and action_name in ("dispatch", "queue_for_dispatch"):
+        elif hub and action_name in ("dispatch", "queue_for_dispatch"):
             order_ids, stock_refused = self._allocate_stock(
                 request, order_ids, statuses=("approved",), strict=True
             )
@@ -1887,10 +1883,12 @@ class OrderViewSet(viewsets.ModelViewSet):
         """(order ids to book, in stock priority order; insufficient_stock
         results for the rest). Only orders in `statuses` (still waiting for
         a courier, by default) take part - any other is passed through for
-        the action to refuse with its own reason. strict: see
+        the action to refuse with its own reason, and so is every order of
+        an organization that doesn't stop on stock. strict: see
         wms.services.check_order_stock."""
         orders = list(
             Order.objects.filter(id__in=order_ids, status__in=statuses, **org_filter(request))
+            .filter(organization_id__in=stock_stop_stores())
             .prefetch_related("items")
         )
         fits, short = services.allocate_stock(orders, strict=strict)

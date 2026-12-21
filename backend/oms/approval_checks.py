@@ -172,10 +172,12 @@ def stock_problems(order):
     against the stock on hand (wms.services.check_order_stock, strict: a
     product with no SKU, or no warehouse, counts as not in stock). Stock is
     still only taken at booking. Organizations without a SKU list aren't
-    checked (uses_sku_list)."""
-    if not uses_sku_list(order.organization_id):
+    checked (uses_sku_list), nor those that don't stop orders for stock
+    (Organization.stop_when_no_stock)."""
+    from wms.services import check_order_stock, stops_without_stock
+
+    if not stops_without_stock(order.organization_id) or not uses_sku_list(order.organization_id):
         return []
-    from wms.services import check_order_stock
 
     problems = []
     for short in check_order_stock(order, strict=True):

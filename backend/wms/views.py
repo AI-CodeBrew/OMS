@@ -166,7 +166,11 @@ class PurchaseOrderViewSet(viewsets.ReadOnlyModelViewSet):
             if digits.isdigit():
                 condition |= Q(number=int(digits))
             qs = qs.filter(id__in=PurchaseOrder.objects.filter(condition).values("id"))
-        return qs.select_related("supplier", "warehouse").prefetch_related("lines")
+        # Newest PO on top. Said here because Django drops the model's own
+        # ordering once _base_qs groups by PO to total its lines.
+        return (
+            qs.select_related("supplier", "warehouse").prefetch_related("lines").order_by("-ordered_at", "-number")
+        )
 
     @action(detail=False, methods=["get"])
     def summary(self, request):
@@ -521,6 +525,28 @@ class StockItemViewSet(viewsets.ModelViewSet):
             page_size, page = 25, 1
         start = (page - 1) * page_size
         return Response({"count": len(rows), "results": rows[start : start + page_size], "summary": summary})
+
+    @action(detail=False, methods=["get", "post"], url_path="stop-without-stock")
+    def stop_without_stock(self, request):
+        """The Inventory page's "Stop If No Stock" switch
+        (services.stops_without_stock). GET: {enabled, stores} - stores: the
+        names it covers when several share this inventory. POST {enabled}."""
+        from core import org_group
+
+        if request.method == "POST":
+            enabled = request.data.get("enabled")
+            if not request.organization_id:
+                return Response({"detail": "Open a store first."}, status=status.HTTP_400_BAD_REQUEST)
+            if not isinstance(enabled, bool):
+                return Response({"detail": "Send enabled: true or false."}, status=status.HTTP_400_BAD_REQUEST)
+            services.set_stop_without_stock(request.organization_id, enabled, actor_user_id=request.user_id)
+        stores = org_group.group_stores(request.organization_id)
+        return Response(
+            {
+                "enabled": services.stops_without_stock(request.organization_id),
+                "stores": [s["name"] for s in stores] if len(stores) > 1 else [],
+            }
+        )
 
     @action(detail=False, methods=["get"], url_path="export")
     def export_inventory(self, request):

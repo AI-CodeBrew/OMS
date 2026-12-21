@@ -168,7 +168,9 @@ def apply_field_filters(qs, params):
     return qs
 
 
-OPTION_FIELDS = ("f_shop", "f_city", "f_province", "f_courier", "f_tag", "f_city_fix", "f_receiving")
+# "store": the Dispatch Hub / All Orders' Organization picker (the `store`
+# param, organization ids) - only the stores with orders in the view.
+OPTION_FIELDS = ("f_shop", "f_city", "f_province", "f_courier", "f_tag", "f_city_fix", "f_receiving", "store")
 OPTION_LIMIT = 300
 
 
@@ -269,6 +271,14 @@ def filter_options(qs, field, q=""):
             {"value": r["shop"], "label": r["shop"] or "(No store)", "count": r["n"]}
             for r in qs.order_by().values("shop").annotate(n=Count("id"))
             if r["shop"]
+        ]
+    elif field == "store":
+        # Each store with orders in the view (dates, tab, search...), so a
+        # date range lists only the stores that had orders in it (user,
+        # 2026-12-21).
+        rows = [
+            {"value": str(r["organization_id"]), "label": r["organization__name"] or "(No name)", "count": r["n"]}
+            for r in qs.order_by().values("organization_id", "organization__name").annotate(n=Count("id"))
         ]
     elif field == "f_courier":
         rows = [

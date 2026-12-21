@@ -309,6 +309,18 @@ class WmsService {
     });
   }
 
+  // The Inventory page's "Stop If No Stock" switch: {enabled, stores}.
+  async stopWithoutStock() {
+    return request(`${apiConfig.baseUrl}${API_ENDPOINTS.wms.stopWithoutStock}`);
+  }
+
+  async setStopWithoutStock(enabled) {
+    return request(`${apiConfig.baseUrl}${API_ENDPOINTS.wms.stopWithoutStock}`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
   async importSkusFromOrders() {
     return request(`${apiConfig.baseUrl}${API_ENDPOINTS.wms.stockImportSkus}`, {
       method: "POST",

@@ -257,6 +257,120 @@ def _renew(shop_domain, *, used, force):
     return token
 
 
+# --- connecting a store's own app from the screen (user, 2026-12-21) -----------
+# "i want the auto refresh token 1 hour one and a 90 days one ... so we can
+# connect a store manually from UI": Integrations > Shopify > Advanced with a
+# Client ID does what was done by hand for Saamano - the app's install token
+# (shpat_) swapped once for a 1-hour access token + 90-day refresh token, then
+# handed to OMS to renew (set_up below).
+
+_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+_OFFLINE_TOKEN = "urn:shopify:params:oauth:token-type:offline-access-token"
+
+
+class TokenError(Exception):
+    """Shopify didn't give the tokens - the message is for the screen and
+    never holds a token or secret."""
+
+
+def get_expiring_tokens(shop_domain, *, client_id, client_secret, access_token="", refresh_token=""):
+    """A store's own app (Shopify Dev Dashboard): its 1-hour access token +
+    90-day refresh token, newly issued by Shopify.
+
+    - refresh_token given: renewed once now, so OMS starts from a pair whose
+      expiry it knows (the given one is used up by this - Shopify replaces it).
+    - else: Shopify's one-time token exchange of the app's install token
+      (`access_token`, shpat_) - what was run for Saamano on 2026-12-15.
+
+    Returns {access_token, refresh_token, expires_at, refresh_expires_at,
+    scope}. Raises TokenError."""
+    if refresh_token:
+        data = {
+            "grant_type": "refresh_token",
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+        }
+    else:
+        data = {
+            "grant_type": _TOKEN_EXCHANGE,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "subject_token": access_token,
+            "subject_token_type": _OFFLINE_TOKEN,
+            "requested_token_type": _OFFLINE_TOKEN,
+            "expiring": "1",
+        }
+    try:
+        resp = requests.post(f"https://{shop_domain}/admin/oauth/access_token", data=data, timeout=20)
+    except requests.RequestException as exc:
+        raise TokenError(f"No answer from Shopify ({type(exc).__name__}) - try again.") from None
+    if not resp.ok:
+        try:
+            body = resp.json() or {}
+        except ValueError:
+            body = {}
+        code = str(body.get("error") or "")
+        if resp.status_code == 404:
+            message = f"Shopify has no store at {shop_domain} - check the store URL (…myshopify.com)."
+        elif code == "invalid_client":
+            message = "Shopify didn't accept the Client ID / Client secret - both must be from this store's own app."
+        elif refresh_token:
+            message = (
+                "Shopify didn't accept the refresh token - it may be used up already (every renewal gives a "
+                "new one) or belong to another app."
+            )
+        else:
+            message = (
+                "Shopify didn't accept the access token for the swap - it must be this app's install token "
+                "(shpat_…) for this store. A token from a 1-hour / 90-day pair needs its refresh token too."
+            )
+        detail = str(body.get("error_description") or code or "").strip()
+        for secret in (client_secret, access_token, refresh_token):
+            if secret:
+                detail = detail.replace(secret, "***")
+        raise TokenError(f"{message} (Shopify: {resp.status_code}{' ' + detail[:160] if detail else ''})")
+
+    result = resp.json() or {}
+    if not result.get("access_token") or not result.get("refresh_token"):
+        raise TokenError(
+            "Shopify gave no refresh token - this app's token never expires, so connect it without a Client ID."
+        )
+    now = _now()
+    refresh_in = result.get("refresh_token_expires_in")
+    return {
+        "access_token": result["access_token"],
+        "refresh_token": result["refresh_token"],
+        "expires_at": now + timedelta(seconds=int(result.get("expires_in") or 3600)),
+        "refresh_expires_at": now + timedelta(seconds=int(refresh_in)) if refresh_in else None,
+        "scope": result.get("scope") or "",
+    }
+
+
+def connector_owns(connection):
+    """True when the FynkTech AI connector looks after this store - its own
+    refresh_token column (not in the model - live only; a local test DB has no
+    such column) holds a token. OMS never renews those."""
+    from django.db import connection as db
+
+    with db.cursor() as cur:
+        cur.execute(
+            "select 1 from information_schema.columns where table_schema = 'integrations' "
+            "and table_name = 'shopify_connections' and column_name = 'refresh_token'"
+        )
+        if not cur.fetchone():
+            return False
+        cur.execute(
+            "select coalesce(refresh_token, '') from integrations.shopify_connections where id = %s", [connection.pk]
+        )
+        row = cur.fetchone()
+        return bool(row and row[0])
+
+
+def is_renewed_by_oms(connection):
+    return _state(connection.access_token, connection.oms_token_renewal) is not None
+
+
 def set_up(connection, *, client_id, access_token, refresh_token, expires_at, refresh_expires_at=None):
     """Hands a store's token to OMS to renew from now on (the
     shopify_token_renewal command): its current access token + refresh token

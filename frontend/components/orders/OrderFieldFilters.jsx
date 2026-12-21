@@ -187,7 +187,7 @@ function Row({ on, onToggle, children }) {
  *
  * applied: the page's applied filters ({f_oms_id: '["1","2"]', ...});
  * baseParams: the page's current query (tab, dates, search) - list
- * choices are counted over it; hub: {stores, status} in the Dispatch Hub /
+ * choices are counted over it; hub: {stores} in the Dispatch Hub /
  * All Orders; onApply(next) gets the values to merge into the applied
  * filters.
  */
@@ -234,11 +234,14 @@ export default function OrderFieldFilters({ applied, baseParams, hub = null, onA
     return next;
   }
 
-  // List choices are counted over the page's view without these filters -
-  // so ticking one doesn't hide the rest; the picked organizations do
-  // narrow them.
-  const listBase = { ...baseParams };
-  [...FIELD_FILTER_KEYS, ...HUB_KEYS].forEach((k) => delete listBase[k]);
+  // List choices are counted over the page's view (tab, dates, search)
+  // without these filters - so ticking one doesn't hide the rest; the
+  // picked organizations do narrow them. Organization's own list is
+  // counted over the view without the organizations (viewBase).
+  const viewBase = { ...baseParams };
+  [...FIELD_FILTER_KEYS, ...HUB_KEYS].forEach((k) => delete viewBase[k]);
+  const viewKey = JSON.stringify(viewBase);
+  const listBase = { ...viewBase };
   if (hub && on.store && storeIds.length) listBase.store = storeIds.join(",");
   const listKey = JSON.stringify(listBase);
 
@@ -310,12 +313,25 @@ export default function OrderFieldFilters({ applied, baseParams, hub = null, onA
                     setProductNames([]);
                     setFilterOn("product", false);
                   }}
-                  deps={hub.stores.length}
-                  load={async (q) =>
-                    hub.stores
-                      .filter((s) => s.name.toLowerCase().includes(q.toLowerCase()))
-                      .map((s) => ({ value: s.id, label: s.name }))
-                  }
+                  // Only the organizations with orders in the page's view -
+                  // a date range lists only those that had orders in it
+                  // (user, 2026-12-21), each with its order count.
+                  deps={`${viewKey}|${hub.stores.length}`}
+                  emptyText="No organizations with orders in this view."
+                  load={async (q) => {
+                    const data = await ordersService.filterOptions({ ...viewBase, field: "store", q });
+                    const rows = data.results || [];
+                    // A ticked organization with no orders here stays
+                    // listed by its name (not its id), so it can be unticked.
+                    const listed = new Set(rows.map((r) => r.value));
+                    const nameOf = Object.fromEntries(hub.stores.map((s) => [String(s.id), s.name]));
+                    return [
+                      ...rows,
+                      ...storeIds
+                        .filter((id) => !listed.has(id))
+                        .map((id) => ({ value: id, label: nameOf[id] || id, count: 0 })),
+                    ];
+                  }}
                 />
               </Row>
               <Row on={on.product} onToggle={() => setFilterOn("product", !on.product)}>
@@ -326,13 +342,16 @@ export default function OrderFieldFilters({ applied, baseParams, hub = null, onA
                     setProductNames(names);
                     setFilterOn("product", names.length > 0);
                   }}
-                  deps={`${storeIds.join(",")}|${hub.status || ""}`}
+                  // The picked organizations' products in the page's view
+                  // (tab, dates, search) - a date range lists only the
+                  // products ordered in it (user, 2026-12-21).
+                  deps={`${viewKey}|${storeIds.join(",")}`}
                   emptyText={storeIds.length ? "No products in this view." : "Select an organization first."}
                   load={async (q) => {
                     if (!storeIds.length) return [];
                     const data = await ordersService.storeProducts({
+                      ...viewBase,
                       store: storeIds.join(","),
-                      status: hub.status,
                       q,
                     });
                     return (data.results || []).map((p) => ({

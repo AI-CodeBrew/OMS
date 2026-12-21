@@ -28,6 +28,7 @@ from oms import services as oms_services
 
 from . import business_services
 from . import shopify_client
+from . import shopify_token
 from . import services
 from . import smartlane_client
 from .models import ShopifyConnection, ShopifySyncJob, SmartlaneConnection, SmartlaneSyncJob
@@ -94,6 +95,15 @@ def _register_shopify_webhooks(shop_domain, access_token):
     return ids, warnings
 
 
+def _clean_shop_domain(raw):
+    """'https://Abc-1.myshopify.com/admin' -> 'abc-1.myshopify.com'."""
+    domain = (raw or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        if domain.startswith(prefix):
+            domain = domain[len(prefix):]
+    return domain.split("/", 1)[0].strip()
+
+
 class ShopifyConnectionView(APIView):
     permission_classes = [IsOrgAdmin]
 
@@ -114,9 +124,33 @@ class ShopifyConnectionView(APIView):
         shop_domain = (request.data.get("shop_domain") or "").strip()
         access_token = (request.data.get("access_token") or "").strip()
         webhook_secret = (request.data.get("webhook_secret") or "").strip()
+        client_id = (request.data.get("client_id") or "").strip()
+        if client_id:
+            # The store's own app (Dev Dashboard): 1-hour tokens OMS renews.
+            return self._connect_own_app(
+                request,
+                shop_domain=shop_domain,
+                client_id=client_id,
+                client_secret=webhook_secret,
+                access_token=access_token,
+                refresh_token=(request.data.get("refresh_token") or "").strip(),
+            )
         if not (shop_domain and access_token and webhook_secret):
             return Response(
                 {"detail": "shop_domain, access_token and webhook_secret are all required"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+        # A token pasted without the Client ID would stop OMS renewing a store
+        # it renews (shopify_token: only its own last token is renewed) - and
+        # that store's token runs out within the hour.
+        current = ShopifyConnection.all_objects.filter(shop_domain=_clean_shop_domain(shop_domain)).first()
+        if current and shopify_token.is_renewed_by_oms(current):
+            return Response(
+                {
+                    "detail": "OMS renews this store's 1-hour token itself. To reconnect it, fill in its app's "
+                    "Client ID too - a token pasted without it would stop the renewal, and the store would "
+                    "stop working within the hour."
+                },
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
 
@@ -158,6 +192,111 @@ class ShopifyConnectionView(APIView):
         data = ShopifyConnectionSerializer(connection).data
         data["connected"] = True
         data["webhook_url"] = webhook_url
+        if warnings:
+            data["webhook_warnings"] = warnings
+        return Response(data, status=http_status.HTTP_201_CREATED)
+
+    def _connect_own_app(self, request, *, shop_domain, client_id, client_secret, access_token, refresh_token):
+        """Connects a store through its OWN Shopify app (Dev Dashboard) -
+        whose tokens last 1 hour - and hands the token to OMS to renew
+        (integrations.shopify_token), as was done by hand for Saamano: the
+        install token (shpat_) swapped once for a 1-hour access token + 90-day
+        refresh token, or a given refresh token renewed once. User, 2026-12-21:
+        "so we can connect a store manually from UI"."""
+
+        def refuse(message):
+            return Response({"detail": message}, status=http_status.HTTP_400_BAD_REQUEST)
+
+        shop_domain = _clean_shop_domain(shop_domain)
+        if not shop_domain.endswith(".myshopify.com"):
+            return refuse("Use the store's .myshopify.com address (Shopify admin > Settings > Domains).")
+        if not client_secret:
+            return refuse("The app's Client secret is needed - OMS renews the token with it, and checks Shopify's webhooks with it.")
+        if not (access_token or refresh_token):
+            return refuse("Paste the app's access token (shpat_…), or its refresh token (shprt_…).")
+        if refresh_token and not refresh_token.startswith("shprt_"):
+            return refuse("That isn't a refresh token - a Shopify refresh token starts with shprt_.")
+        if ShopifyConnection.all_objects.filter(shop_domain=shop_domain).exclude(
+            organization_id=request.organization_id
+        ).exists():
+            return refuse("This Shopify store is already connected to another OMS store.")
+        current = ShopifyConnection.all_objects.filter(organization_id=request.organization_id).first()
+        if current and shopify_token.connector_owns(current):
+            # The connector renews it with its own refresh token - and would
+            # carry on doing so over anything written here.
+            return refuse(
+                "This OMS store is connected through the FynkTech AI app, which renews its token itself - "
+                "left as it is."
+            )
+
+        try:
+            tokens = shopify_token.get_expiring_tokens(
+                shop_domain,
+                client_id=client_id,
+                client_secret=client_secret,
+                access_token=access_token,
+                refresh_token=refresh_token,
+            )
+        except shopify_token.TokenError as exc:
+            return refuse(str(exc))
+
+        # Shopify has now issued the store's only working refresh token (the
+        # token it came from is used up) - saved before anything else can
+        # fail. No ATOMIC_REQUESTS: this commits here.
+        token = tokens["access_token"]
+        connection, _ = ShopifyConnection.objects.update_or_create(
+            organization_id=request.organization_id,
+            defaults={
+                "shop_domain": shop_domain,
+                "access_token": token,
+                "webhook_secret": client_secret,
+                "is_connected": True,
+            },
+        )
+        shopify_token.set_up(
+            connection,
+            client_id=client_id,
+            access_token=token,
+            refresh_token=tokens["refresh_token"],
+            expires_at=tokens["expires_at"],
+            refresh_expires_at=tokens["refresh_expires_at"],
+        )
+
+        warnings = []
+        updates = {}
+        try:
+            shop_info = shopify_client.fetch_shop_info(shop_domain, token, settings.SHOPIFY_API_VERSION)
+            updates.update(shop_name=shop_info.get("name", ""), currency=shop_info.get("currency", ""))
+        except shopify_client.ShopifyAPIError as exc:
+            warnings.append(f"Couldn't read the shop's name: {str(exc)[:200]}")
+        webhook_ids, webhook_warnings = _register_shopify_webhooks(shop_domain, token)
+        warnings += webhook_warnings
+        updates.update(webhook_ids=webhook_ids, webhooks_active=bool(webhook_ids) and not webhook_warnings)
+        ShopifyConnection.all_objects.filter(pk=connection.pk).update(**updates)
+        connection.refresh_from_db()
+
+        write_audit_log(
+            organization_id=request.organization_id,
+            action="integrations.shopify.connect",
+            summary=f"Connected Shopify shop {shop_domain} with its own app - OMS renews its 1-hour token",
+            actor_user_id=request.user_id,
+            actor_email=getattr(request, "auth_email", "") or "",
+            entity_type="shopify_connection",
+            entity_id=str(connection.id),
+            metadata={
+                "shop_domain": shop_domain,
+                "shop_name": connection.shop_name,
+                "own_app": True,
+                "client_id_starts": client_id[:8],
+                "from": "refresh_token" if refresh_token else "token_exchange",
+                "scope": tokens["scope"],
+            },
+        )
+
+        data = ShopifyConnectionSerializer(connection).data
+        data["connected"] = True
+        data["webhook_url"] = f"{settings.PUBLIC_BACKEND_URL.rstrip('/')}{reverse('shopify-order-webhook')}"
+        data["scope"] = tokens["scope"]
         if warnings:
             data["webhook_warnings"] = warnings
         return Response(data, status=http_status.HTTP_201_CREATED)

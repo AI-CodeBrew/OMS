@@ -371,6 +371,12 @@ export default function OrdersPage() {
   const [detailOrderId, setDetailOrderId] = useState(null);
   // The details panel's previous / next arrows step through this list.
   const orderNav = useOrderNav(orders, detailOrderId, setDetailOrderId);
+  // The open order's row in this list - the panel shows it at once and
+  // refreshes it quietly (OrderDetailPanel's initialOrder).
+  const detailRow = useMemo(
+    () => (detailOrderId ? orders.find((o) => o.id === detailOrderId) || null : null),
+    [orders, detailOrderId]
+  );
   // An Assigning Courier action started from an order's details (Cancel
   // Order, Change Courier, Cancel Booking) closes the details to run here;
   // once it's done (or the popup is cancelled) they reopen on the same
@@ -1447,11 +1453,7 @@ export default function OrdersPage() {
           <OrderFieldFilters
             applied={appliedFilters}
             baseParams={queryParams}
-            hub={
-              user?.isDispatchHub
-                ? { stores: hubStoreOptions || [], status: activeStatus === "all" ? undefined : activeStatus }
-                : null
-            }
+            hub={user?.isDispatchHub ? { stores: hubStoreOptions || [] } : null}
             onApply={(next) => {
               setFilters((f) => ({ ...f, ...next }));
               setAppliedFilters((f) => ({ ...f, ...next }));
@@ -1645,6 +1647,7 @@ export default function OrdersPage() {
       />
       <OrderDetailPanel
         orderId={detailOrderId}
+        initialOrder={detailRow}
         onPrev={orderNav.onPrev}
         onNext={orderNav.onNext}
         position={orderNav.position}

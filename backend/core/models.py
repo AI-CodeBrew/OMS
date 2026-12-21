@@ -101,6 +101,14 @@ class Organization(models.Model):
     # hidden platform organization (is_platform) it's the Dispatch Hub's
     # switch - for every Hub store's orders.
     auto_shipper_advice = models.BooleanField(default=False, db_default=False)
+    # "Stop If No Stock" (user, 2026-12-19 - the switch on the store's own
+    # IMS > Inventory page). On: an order the warehouse can't cover isn't
+    # booked with a courier, from the store or the Dispatch Hub. Off: it's
+    # booked and the stock goes negative. Kept on the main store - the stores
+    # of an organization share one inventory, so they share this too (read /
+    # set it with wms.services.stops_without_stock / set_stop_without_stock,
+    # never directly).
+    stop_when_no_stock = models.BooleanField(default=False, db_default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

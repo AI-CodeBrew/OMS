@@ -803,7 +803,7 @@ def book_orders(organization_id, order_ids, *, actor_user_id=None, force=False, 
             results.append({**base, "success": False, "error": CITY_ISSUE})
             continue
 
-        shortages = wms_services.check_order_stock(order)
+        shortages = wms_services.booking_shortages(order)
         if shortages and not force:
             results.append({
                 **base, "success": False,

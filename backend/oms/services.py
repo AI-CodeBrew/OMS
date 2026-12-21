@@ -1956,8 +1956,9 @@ def push_order_to_smartlane(order, *, actor_user_id=None, force=False, account="
     on to Ready to Print itself.
 
     Stock is checked *before* the booking is submitted: if the warehouse is
-    short and force=False, wms.services.InsufficientStock propagates to the
-    caller so the UI can show the shortage and offer to proceed anyway.
+    short, the organization stops on that (wms.services.stops_without_stock)
+    and force=False, wms.services.InsufficientStock propagates to the caller
+    so the UI can show the shortage.
     Checking first matters - booking with Smartlane and only then finding
     out we can't fulfil would leave a real consignment we'd have to cancel.
     """
@@ -1982,7 +1983,7 @@ def push_order_to_smartlane(order, *, actor_user_id=None, force=False, account="
 
     # Raises InsufficientStock unless force - deliberately before any
     # outbound Smartlane call.
-    shortages = wms_services.check_order_stock(order)
+    shortages = wms_services.booking_shortages(order)
     if shortages and not force:
         logger.warning("smartlane push blocked for %s: short on %s",
                        order.order_number, [s["sku"] for s in shortages])

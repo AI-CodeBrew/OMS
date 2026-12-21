@@ -195,6 +195,12 @@ _PUSH_ADDRESS_FIELDS = {
     "customer_name", "customer_phone", "address_line1", "address_line2", "city", "postal_code", "country",
 }
 _COUNTRY_CODES = {"pakistan": "PK", "united arab emirates": "AE", "uae": "AE", "india": "IN"}
+# The stores sell in Pakistan (orders made here say "Pakistan" too). Shopify
+# refuses an address with no country - "Select a country/region; Enter a
+# postal code" (#1009, OMS Testing, 2026-12-21: no country in OMS nor on
+# Shopify) - so one with neither gets this. With it the postal code may stay
+# empty, as on orders created here.
+_DEFAULT_COUNTRY_CODE = "PK"
 # A push in progress: Shopify payloads up to this far ahead are its echo.
 _PUSH_WINDOW = timedelta(seconds=60)
 
@@ -236,6 +242,8 @@ def _shipping_address_for_push(order, fields, existing):
     }
     for field in fields:
         shipping.update(from_oms.get(field, {}))
+    if not shipping.get("countryCode"):
+        shipping["countryCode"] = code or _DEFAULT_COUNTRY_CODE
     return {k: v for k, v in shipping.items() if v is not None}
 
 

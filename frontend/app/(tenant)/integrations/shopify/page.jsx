@@ -18,7 +18,9 @@ const SHOPIFY_ERROR_MESSAGES = {
   oms_not_configured: "The Shopify connector isn't configured yet - contact support.",
 };
 
-const EMPTY_FORM = { shop_domain: "", access_token: "", webhook_secret: "" };
+// client_id / refresh_token: only for a store's own app made in Shopify's Dev
+// Dashboard - its tokens last 1 hour and OMS renews them itself.
+const EMPTY_FORM = { shop_domain: "", access_token: "", webhook_secret: "", client_id: "", refresh_token: "" };
 const ACTIVE_JOB_STATUSES = new Set(["pending", "running"]);
 
 function toDateInputValue(date) {
@@ -128,6 +130,8 @@ export default function IntegrationsPage() {
   const [disconnecting, setDisconnecting] = useState(false);
   const [togglingWebhooks, setTogglingWebhooks] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
+  // A Client ID: the store's own Dev Dashboard app, renewed by OMS.
+  const ownApp = Boolean(form.client_id.trim());
   const [rangeOpen, setRangeOpen] = useState(false);
   const [checkingGaps, setCheckingGaps] = useState(false);
   const [gapReport, setGapReport] = useState(null);
@@ -280,10 +284,17 @@ export default function IntegrationsPage() {
       const data = await integrationsService.connectShopify(form);
       setStatus(data);
       setForm(EMPTY_FORM);
+      const renewal = data.token_renewal?.renewed_by_oms
+        ? ` OMS renews this store's 1-hour token itself${
+            data.token_renewal.refresh_expires_at
+              ? ` (refresh token good until ${formatDateTime(data.token_renewal.refresh_expires_at)}, renewed automatically)`
+              : ""
+          }.`
+        : "";
       setNotice(
         data.webhook_warnings
-          ? `Saved, but webhook registration had issues: ${data.webhook_warnings.join("; ")}`
-          : "Credentials saved. Webhooks registered for orders/create and orders/updated."
+          ? `Saved, but with issues: ${data.webhook_warnings.join("; ")}.${renewal}`
+          : `Connected. Webhooks registered for orders, products and stock.${renewal}`
       );
     } catch (err) {
       setError(err.message || "Failed to connect");
@@ -567,6 +578,37 @@ export default function IntegrationsPage() {
                       {status.last_synced_at ? formatDateTime(status.last_synced_at) : "Never"}
                     </span>
                   </div>
+                  {status.token_renewal ? (
+                    // The store's own app: OMS renews its 1-hour token itself.
+                    <div className="flex justify-between gap-3">
+                      <span className="shrink-0 text-slate-500">Token:</span>
+                      <span className="text-right">
+                        {status.token_renewal.renewed_by_oms ? (
+                          <>
+                            <span className="font-medium text-green-700">Renewed by OMS automatically</span>
+                            <span className="block text-xs text-slate-500">
+                              {status.token_renewal.renewed_at
+                                ? `Last renewed ${formatDateTime(status.token_renewal.renewed_at)}`
+                                : ""}
+                              {status.token_renewal.refresh_expires_at
+                                ? ` · refresh token good until ${formatDateTime(status.token_renewal.refresh_expires_at)}`
+                                : ""}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="font-medium text-amber-700">
+                            Not renewed by OMS any more - another token was put in since (the FynkTech AI app, or one pasted)
+                          </span>
+                        )}
+                        {status.token_renewal.error ? (
+                          <span className="block text-xs text-red-600">
+                            Last renewal failed{status.token_renewal.error_at ? ` (${formatDateTime(status.token_renewal.error_at)})` : ""}:{" "}
+                            {status.token_renewal.error}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
                 <div className="mt-4 flex gap-2">
                   <Button onClick={() => onSync({ full: false })} loading={syncing} className="flex-1 justify-center">
@@ -866,17 +908,33 @@ export default function IntegrationsPage() {
             onClick={() => setAdvancedOpen((o) => !o)}
             className="mt-4 w-full text-center text-xs text-slate-500 hover:text-brand-600"
           >
-            {advancedOpen ? "Hide advanced option" : "Advanced: connect with a custom app token instead"}
+            {advancedOpen
+              ? "Hide advanced option"
+              : "Advanced: connect with the store's own app (Client ID + token) instead"}
           </button>
 
           {advancedOpen ? (
             <div className="mt-4 border-t border-surface-border pt-4">
-              <p className="text-xs text-slate-500">
-                From your Shopify Admin: Settings → Apps and sales channels → Develop apps → create a
-                custom app with a <code>read_orders</code> Admin API scope. Install it to get the
-                access token; the webhook secret is the app&apos;s API secret key shown on its
-                credentials page.
-              </p>
+              <div className="space-y-2 text-xs text-slate-500">
+                <p>
+                  <span className="font-medium text-slate-700">The store&apos;s own app from Shopify&apos;s Dev Dashboard</span>{" "}
+                  (every new app - its tokens last 1 hour): fill in the <b>Client ID</b> too. OMS swaps the access
+                  token once for a 1-hour token + a 90-day refresh token and renews both itself - nobody has to
+                  paste a token again.
+                </p>
+                <p>
+                  Before connecting, in the app: give it the <code>orders</code>, <code>fulfillments</code>,{" "}
+                  <code>merchant-managed fulfillment orders</code>, <code>order edits</code>,{" "}
+                  <code>inventory</code>, <code>locations</code> and <code>products</code> permissions; ask for{" "}
+                  <b>protected customer data</b> with Name, Email, Phone and Address (or orders come in as
+                  &quot;Unknown&quot; with no phone or address); then install it on the store. Client ID and
+                  Client secret are on the app&apos;s Settings page.
+                </p>
+                <p>
+                  <span className="font-medium text-slate-700">An older custom app</span> (made in Shopify admin →
+                  Develop apps, token never expires): leave Client ID empty.
+                </p>
+              </div>
 
               <form onSubmit={onConnect} className="mt-4 space-y-4">
                 <label className="block">
@@ -894,30 +952,69 @@ export default function IntegrationsPage() {
 
                 <label className="block">
                   <span className="mb-1 block text-xs font-medium text-slate-700">
-                    Admin API Access Token <span className="text-red-500">*</span>
+                    Client ID <span className="text-slate-400">(the store&apos;s own Dev Dashboard app - OMS renews its token)</span>
+                  </span>
+                  <input
+                    placeholder="Leave empty for an older custom app"
+                    value={form.client_id}
+                    onChange={(e) => setForm((f) => ({ ...f, client_id: e.target.value }))}
+                    className="w-full rounded-md border border-surface-border px-3 py-2 text-sm outline-none focus:border-brand-500"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-xs font-medium text-slate-700">
+                    Admin API Access Token{" "}
+                    {ownApp && form.refresh_token ? (
+                      <span className="text-slate-400">(not needed with a refresh token)</span>
+                    ) : (
+                      <span className="text-red-500">*</span>
+                    )}
                   </span>
                   <PasswordInput
-                    required
+                    required={!(ownApp && form.refresh_token)}
                     placeholder="shpat_..."
                     value={form.access_token}
                     onChange={(e) => setForm((f) => ({ ...f, access_token: e.target.value }))}
                   />
                   <span className="mt-1 block text-xs text-slate-400">
-                    Generated inside Shopify Admin → Develop apps → Admin API Access Token.
+                    {ownApp
+                      ? "The token the app gave when it was installed on the store. OMS swaps it once for a 1-hour + 90-day pair - after that this token is used up."
+                      : "Generated inside Shopify Admin → Develop apps → Admin API Access Token."}
                   </span>
                 </label>
 
+                {ownApp ? (
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-medium text-slate-700">
+                      Refresh Token <span className="text-slate-400">(only if you already have one)</span>
+                    </span>
+                    <PasswordInput
+                      placeholder="shprt_..."
+                      value={form.refresh_token}
+                      onChange={(e) => setForm((f) => ({ ...f, refresh_token: e.target.value }))}
+                    />
+                    <span className="mt-1 block text-xs text-slate-400">
+                      The 90-day token from an earlier swap. OMS renews it once on connect and keeps the new one
+                      - don&apos;t use this one anywhere else afterwards.
+                    </span>
+                  </label>
+                ) : null}
+
                 <label className="block">
                   <span className="mb-1 block text-xs font-medium text-slate-700">
-                    API Secret Key <span className="text-slate-400">(for Webhooks)</span>
+                    {ownApp ? "Client Secret" : "API Secret Key"} <span className="text-red-500">*</span>
                   </span>
                   <PasswordInput
                     required
+                    placeholder={ownApp ? "shpss_..." : undefined}
                     value={form.webhook_secret}
                     onChange={(e) => setForm((f) => ({ ...f, webhook_secret: e.target.value }))}
                   />
                   <span className="mt-1 block text-xs text-slate-400">
-                    Used to cryptographically sign real-time webhook payloads from Shopify.
+                    {ownApp
+                      ? "From the app's Settings page. OMS renews the token with it, and checks Shopify's webhooks with it."
+                      : "Used to cryptographically sign real-time webhook payloads from Shopify."}
                   </span>
                 </label>
 
@@ -926,7 +1023,8 @@ export default function IntegrationsPage() {
                     type="button"
                     variant="secondary"
                     onClick={onTestConnection}
-                    disabled={!form.shop_domain || !form.access_token}
+                    disabled={ownApp || !form.shop_domain || !form.access_token}
+                    title={ownApp ? "Connect checks it - the token swap can only be done once" : undefined}
                     loading={testing}
                   >
                     Test Connection

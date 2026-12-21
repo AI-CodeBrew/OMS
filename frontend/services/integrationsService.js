@@ -47,11 +47,13 @@ class IntegrationsService {
     return data;
   }
 
-  async connectShopify({ shop_domain, access_token, webhook_secret }) {
+  // client_id (+ optional refresh_token): the store's own Dev Dashboard app,
+  // whose 1-hour token OMS renews itself (backend _connect_own_app).
+  async connectShopify({ shop_domain, access_token, webhook_secret, client_id = "", refresh_token = "" }) {
     const response = await fetch(`${apiConfig.baseUrl}${SHOPIFY_BASE}/`, {
       method: "POST",
       headers: authService.getAuthHeaders(),
-      body: JSON.stringify({ shop_domain, access_token, webhook_secret }),
+      body: JSON.stringify({ shop_domain, access_token, webhook_secret, client_id, refresh_token }),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || "Failed to connect Shopify");

@@ -26,6 +26,54 @@ def _grouped(organization_id):
     return org_group.is_grouped(organization_id)
 
 
+def stock_stop_stores():
+    """Ids of the stores whose orders stop when the stock is short - every
+    store of an organization with Organization.stop_when_no_stock on."""
+    from core import access_cache
+    from core.models import Organization
+
+    # Memoised (core.access_cache) - asked for every order booked; cleared
+    # whenever an organization is saved, so the switch works at once.
+    return access_cache.cached(
+        ("stock_stop_stores",),
+        lambda: {
+            str(pk)
+            for pk in Organization.objects.filter(
+                Q(parent__isnull=True, stop_when_no_stock=True) | Q(parent__stop_when_no_stock=True)
+            ).values_list("id", flat=True)
+        },
+    )
+
+
+def stops_without_stock(organization_id):
+    """Whether this store's orders stop when the stock is short. Off, they
+    are booked anyway and the stock goes negative."""
+    return str(organization_id) in stock_stop_stores()
+
+
+def set_stop_without_stock(organization_id, enabled, *, actor_user_id=None):
+    """The Inventory page's "Stop If No Stock" switch - for the whole
+    inventory, so for every store of the organization."""
+    from core.models import Organization
+    from core.rbac import write_audit_log
+
+    org = Organization.objects.get(id=stock_org_id(organization_id))
+    if org.stop_when_no_stock == enabled:
+        return
+    org.stop_when_no_stock = enabled
+    org.save(update_fields=["stop_when_no_stock", "updated_at"])
+    write_audit_log(
+        organization_id=organization_id,
+        action="wms.stop_without_stock",
+        summary="Stop If No Stock turned "
+        + ("on - orders without stock aren't booked" if enabled else "off - orders are booked whatever the stock"),
+        actor_user_id=actor_user_id,
+        entity_type="organization",
+        entity_id=str(org.id),
+        metadata={"enabled": enabled},
+    )
+
+
 class InsufficientStock(Exception):
     """Raised when an order needs more units than are on hand and the
     caller did not pass force=True. Carries the per-SKU shortage detail so
@@ -279,6 +327,14 @@ def check_order_stock(order, warehouse=None, reserved=None, strict=False):
         for key, _item, need, _sku in checks:
             reserved[key] = reserved.get(key, 0) + need["quantity"]
     return shortages
+
+
+def booking_shortages(order):
+    """The shortages that stop this order's courier booking - always none
+    for an organization that doesn't stop on stock (stops_without_stock)."""
+    if not stops_without_stock(order.organization_id):
+        return []
+    return check_order_stock(order)
 
 
 @transaction.atomic

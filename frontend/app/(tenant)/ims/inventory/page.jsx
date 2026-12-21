@@ -12,6 +12,7 @@ import WarehouseSetupCard from "../../../../components/wms/WarehouseSetupCard";
 import ShopifyPushModal from "../../../../components/wms/ShopifyPushModal";
 import InventoryItemDetailModal from "../../../../components/wms/InventoryItemDetailModal";
 import InventoryImportModal from "../../../../components/wms/InventoryImportModal";
+import StopIfNoStockBar from "../../../../components/wms/StopIfNoStockBar";
 
 // The cards (backend: wms.services.inventory_activity) - each also filters
 // the table. Active: in stock and ordered. Inactive: in stock, never
@@ -476,6 +477,7 @@ export default function WmsPage() {
         <WarehouseSetupCard onCreated={loadWarehouses} />
       ) : (
         <>
+          <StopIfNoStockBar canWrite={canWrite} />
           <div className="mt-3 flex gap-1 border-b border-surface-border">
             {[
               { key: "with", label: "Inventory", count: tabCounts.with_sku, hint: "Products with a SKU" },

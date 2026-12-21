@@ -10,6 +10,10 @@ from .models import (
 
 
 class ShopifyConnectionSerializer(serializers.ModelSerializer):
+    # A store whose 1-hour token OMS renews (integrations.shopify_token):
+    # how it stands - never a token. Null for every other store.
+    token_renewal = serializers.SerializerMethodField()
+
     class Meta:
         model = ShopifyConnection
         # access_token / webhook_secret are write-only inputs on connect
@@ -24,7 +28,19 @@ class ShopifyConnectionSerializer(serializers.ModelSerializer):
             "webhooks_active",
             "last_synced_at",
             "created_at",
+            "token_renewal",
         ]
+
+    def get_token_renewal(self, connection):
+        from .shopify_token import status
+
+        state = status(connection)
+        if not state["written_down"]:
+            return None
+        return {
+            key: state[key]
+            for key in ("renewed_by_oms", "token_expires_at", "refresh_expires_at", "renewed_at", "error", "error_at")
+        }
 
 
 class SmartlaneConnectionSerializer(serializers.ModelSerializer):

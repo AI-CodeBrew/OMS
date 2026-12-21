@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Button from "../shared/Button";
 import Modal from "../shared/Modal";
 import ordersService from "../../services/ordersService";
@@ -203,6 +203,10 @@ function ShipperAdviceHistory({ order }) {
 
 export default function OrderDetailPanel({
   orderId,
+  // The order's row from the list it was opened from (same serializer as
+  // the detail): shown at once, then refreshed quietly - no "Loading…" on
+  // a click or the arrows (user, 2026-12-21). Optional.
+  initialOrder = null,
   couriers,
   bookingAccounts = [],
   startEditing = false,
@@ -232,20 +236,33 @@ export default function OrderDetailPanel({
   const [working, setWorking] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
 
-  // quiet: refresh the order in place (after an action or edit) instead
-  // of swapping the whole panel for "Loading…".
-  async function load({ quiet = false } = {}) {
+  // The server's own copy of this order has arrived (not only the list's
+  // row) - Edit waits for it, so a save never diffs against a stale row.
+  const [fresh, setFresh] = useState(false);
+  // The order the panel is on now: a reply for one the arrows already
+  // moved past is dropped instead of replacing the order on screen.
+  const currentIdRef = useRef(orderId);
+  currentIdRef.current = orderId;
+
+  // quiet: refresh the order in place (after an action or edit, or over
+  // the list's row) instead of swapping the whole panel for "Loading…".
+  // openEdit: open in Edit once the order is here (startEditing).
+  async function load({ quiet = false, openEdit = false } = {}) {
+    const id = orderId;
     if (!quiet) setLoading(true);
     setError("");
     try {
-      const data = await ordersService.get(orderId);
+      const data = await ordersService.get(id);
+      if (currentIdRef.current !== id) return;
       setOrder(data);
       setDraft(buildDraft(data));
-      if (startEditing && !quiet) setEditing(true);
+      setFresh(true);
+      if (openEdit) setEditing(true);
     } catch (err) {
+      if (currentIdRef.current !== id) return;
       setError(err.message || "Failed to load order");
     } finally {
-      setLoading(false);
+      if (currentIdRef.current === id) setLoading(false);
     }
   }
 
@@ -253,7 +270,17 @@ export default function OrderDetailPanel({
     if (!orderId) return;
     // Moving to another order (arrows) starts it fresh, not half-edited.
     setEditing(false);
-    load();
+    setFresh(false);
+    if (initialOrder && String(initialOrder.id) === String(orderId)) {
+      setOrder(initialOrder);
+      setDraft(buildDraft(initialOrder));
+      setLoading(false);
+      load({ quiet: true, openEdit: startEditing });
+    } else {
+      // Nothing to show yet - not the previous order's number in the title.
+      setOrder(null);
+      load({ openEdit: startEditing });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId]);
 
@@ -551,7 +578,7 @@ export default function OrderDetailPanel({
         // Previous / next order: bottom right, under the order (user,
         // 2026-12-02) - the footer stays in view while the body scrolls.
         footer={
-          order && (onPrev || onNext) ? (
+          (order || loading) && (onPrev || onNext) ? (
             <div className="flex items-center gap-2">
               {position ? <span className="text-xs text-slate-400">{position}</span> : null}
               <button
@@ -594,7 +621,13 @@ export default function OrderDetailPanel({
                   </Button>
                 </>
               ) : EDIT_LOCKED_STATUSES.has(order.status) ? null : (
-                <Button variant="secondary" onClick={toggleEdit} className="px-3 py-1.5">
+                <Button
+                  variant="secondary"
+                  onClick={toggleEdit}
+                  disabled={!fresh}
+                  title={fresh ? undefined : "Loading the latest copy of this order…"}
+                  className="px-3 py-1.5"
+                >
                   Edit
                 </Button>
               )}

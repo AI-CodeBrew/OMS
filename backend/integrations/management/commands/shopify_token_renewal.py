@@ -20,27 +20,10 @@ import json
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection as db
 from django.utils.dateparse import parse_datetime
 
 from integrations import shopify_client, shopify_token
 from integrations.models import ShopifyConnection
-
-
-def _connector_refresh_token(conn):
-    """True when the connector's own refresh_token column (not in the
-    model - live only; a local test DB has no such column) holds a token."""
-    with db.cursor() as cur:
-        cur.execute(
-            "select 1 from information_schema.columns where table_schema = 'integrations' "
-            "and table_name = 'shopify_connections' and column_name = 'refresh_token'"
-        )
-        if not cur.fetchone():
-            return False
-        cur.execute(
-            "select coalesce(refresh_token, '') from integrations.shopify_connections where id = %s", [conn.pk]
-        )
-        return bool(cur.fetchone()[0])
 
 
 class Command(BaseCommand):
@@ -63,7 +46,7 @@ class Command(BaseCommand):
             return
 
         if token_file:
-            if _connector_refresh_token(conn):
+            if shopify_token.connector_owns(conn):
                 raise CommandError(
                     f"{shop_domain} is looked after by the FynkTech AI connector app (it has the "
                     "connector's refresh token) - left alone"
