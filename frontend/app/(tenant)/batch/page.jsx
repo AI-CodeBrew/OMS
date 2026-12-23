@@ -12,7 +12,7 @@ import SearchBox from "../../../components/shared/SearchBox";
 import DateRangeFilter from "../../../components/orders/DateRangeFilter";
 import AirwayBillsPerPage from "../../../components/orders/AirwayBillsPerPage";
 import { useSessionDateRange } from "../../../store/dateFilterStore";
-import { useRememberedData, useRememberedState } from "../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../lib/pageMemory";
 import { SMARTLANE_LOAD_SHEET_COURIERS } from "../../../components/orders/statusConfig";
 import { DownloadIcon, HistoryIcon, PrinterIcon } from "../../../components/layout/navIcons";
 import { orderBookingAccount } from "../../../components/orders/orderBookingAccount";
@@ -353,16 +353,19 @@ function BatchRow({ batch, showStore, busy, onDownload, onPrint, onRemoveOrders,
 
 function HistorySection() {
   // Back to this page: filters, page and the last batches as they were
-  // left, shown at once and refreshed quietly (user, 2026-11-24).
+  // left, shown at once and refreshed quietly (user, 2026-11-24). The
+  // search box is empty on every visit (user, 2026-12-22); the page starts
+  // at 1 again if the page was left mid-search.
   const { recall, remember } = useRememberedData("batchHistory");
-  const [search, setSearch] = useRememberedState("historySearch", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("historyAppliedSearch", "");
+  const [search, setSearch] = useSearchState("historySearch");
+  const [appliedSearch, setAppliedSearch] = useSearchState("historyAppliedSearch");
+  const leftWithSearch = useLeftWithSearch();
   const [kind, setKind] = useRememberedState("historyKind", "");
   const [courier, setCourier] = useRememberedState("historyCourier", "");
   const [couriers, setCouriers] = useState([]);
   // Shared across screens for the session (store/dateFilterStore).
   const { dateFrom, dateTo, setDateFrom, setDateTo } = useSessionDateRange();
-  const [page, setPage] = useRememberedState("historyPage", 1);
+  const [page, setPage] = useRememberedState("historyPage", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("historyPageSize", 25);
   const viewKey = [appliedSearch, kind, courier, dateFrom, dateTo, page, pageSize].join("|");
   const [arrival] = useState(() => recall()?.[viewKey] || null);

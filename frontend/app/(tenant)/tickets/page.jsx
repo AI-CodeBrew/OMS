@@ -10,7 +10,7 @@ import CreateTicketDialog from "../../../components/tickets/CreateTicketDialog";
 import TicketDetailDialog from "../../../components/tickets/TicketDetailDialog";
 import TicketsTable from "../../../components/tickets/TicketsTable";
 import { TICKET_STATUSES, TICKET_STATUS_LABEL } from "../../../components/tickets/ticketStatus";
-import { useRememberedData, useRememberedState } from "../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../lib/pageMemory";
 
 // Two views, picked from the dropdown: "My Tickets" (the default) -
 // deliberately every ticket *this user* raised, not every ticket in the
@@ -27,11 +27,14 @@ export default function TicketsPage() {
   // Back to this page: view, filters, page and the last tickets as they
   // were left - shown at once, refreshed quietly (user, 2026-11-24).
   const { recall, remember } = useRememberedData("tickets");
-  const [search, setSearch] = useRememberedState("search", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "");
+  // The search box is empty on every visit (user, 2026-12-22); the page
+  // starts at 1 again if the page was left mid-search.
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
+  const leftWithSearch = useLeftWithSearch();
   const [view, setView] = useRememberedState("view", "mine");
   const [status, setStatus] = useRememberedState("status", "");
-  const [page, setPage] = useRememberedState("page", 1);
+  const [page, setPage] = useRememberedState("page", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 10);
   const viewKey = [view, appliedSearch, status, page, pageSize].join("|");
   const [arrival] = useState(() => recall()?.[viewKey] || null);

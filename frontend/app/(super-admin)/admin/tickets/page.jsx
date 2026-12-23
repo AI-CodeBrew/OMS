@@ -9,7 +9,7 @@ import TicketsTable from "../../../../components/tickets/TicketsTable";
 import { TICKET_STATUSES, TICKET_STATUS_LABEL } from "../../../../components/tickets/ticketStatus";
 import ticketsAdminService from "../../../../services/ticketsAdminService";
 import tenantsService from "../../../../services/tenantsService";
-import { useRememberedData, useRememberedState } from "../../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../../lib/pageMemory";
 import CreateTicketDialog from "../../../../components/tickets/CreateTicketDialog";
 
 // Cross-org - every organization's tickets. Opening a ticket goes to
@@ -27,15 +27,18 @@ const VIEWS = [
 export default function AdminTicketsPage() {
   const router = useRouter();
   // Back (e.g. from a ticket) brings the list back as it was left - same
-  // view, filter, search and page, its last rows shown at once.
+  // view, filter and page, its last rows shown at once. The search box is
+  // empty on every visit (user, 2026-12-22); left mid-search, the page
+  // starts at 1 again and the old (searched) rows aren't shown.
   const { recall, remember } = useRememberedData("tickets");
-  const [tickets, setTickets] = useState(() => recall()?.tickets || []);
-  const [count, setCount] = useState(() => recall()?.count || 0);
-  const [search, setSearch] = useRememberedState("search", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "");
+  const leftWithSearch = useLeftWithSearch();
+  const [tickets, setTickets] = useState(() => (leftWithSearch ? null : recall())?.tickets || []);
+  const [count, setCount] = useState(() => (leftWithSearch ? null : recall())?.count || 0);
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
   const [view, setView] = useRememberedState("view", "admin");
   const [status, setStatus] = useRememberedState("status", "");
-  const [page, setPage] = useRememberedState("page", 1);
+  const [page, setPage] = useRememberedState("page", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 20);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

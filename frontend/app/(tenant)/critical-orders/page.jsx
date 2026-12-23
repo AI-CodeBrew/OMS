@@ -13,7 +13,7 @@ import AutoAdviceBar from "../../../components/orders/AutoAdviceBar";
 import ordersService from "../../../services/ordersService";
 import couriersService from "../../../services/couriersService";
 import { useEffectiveUser } from "../../../store/authStore";
-import { useRememberedData, useRememberedState } from "../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../lib/pageMemory";
 
 const OrderDetailPanel = dynamic(() => import("../../../components/orders/OrderDetailPanel"), {
   ssr: false,
@@ -43,13 +43,16 @@ export default function CriticalOrdersPage() {
   const { recall, remember } = useRememberedData("critical");
   const [reasons, setReasons] = useState(() => recall()?.reasons || null);
   const [active, setActive] = useState(searchParams.get("reason") || "");
-  const [page, setPage] = useRememberedState("page", 1);
+  // The search box is empty on every visit (user, 2026-12-22); the page
+  // number then starts at 1 again if the page was left mid-search.
+  const leftWithSearch = useLeftWithSearch();
+  const [page, setPage] = useRememberedState("page", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 10);
   const listKey = (reason, pg, size, q) => `${reason}|${pg}|${size}|${q}`;
   // The same search as All Orders (order no., customer, phone, product,
   // SKU, tracking, city; commas for several) - within the picked card.
-  const [search, setSearch] = useRememberedState("search", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "");
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
   const [arrival] = useState(() => recall()?.lists?.[listKey(active, page, pageSize, appliedSearch)] || null);
   const [orders, setOrders] = useState(() => arrival?.orders || []);
   const [count, setCount] = useState(() => arrival?.count || 0);

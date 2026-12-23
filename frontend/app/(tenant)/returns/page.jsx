@@ -26,7 +26,7 @@ import ReceivingStatus from "../../../components/orders/ReceivingStatus";
 import { latestTag } from "../../../components/orders/statusConfig";
 
 import { formatDateTime } from "../../../lib/formatDate";
-import { useRememberedData, useRememberedState } from "../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../lib/pageMemory";
 // The order's details, read only - opened by clicking its number.
 const OrderDetailPanel = dynamic(() => import("../../../components/orders/OrderDetailPanel"), {
   ssr: false,
@@ -94,14 +94,17 @@ function SummaryCard({ label, value, tone = "default", hint, active = false, onC
  */
 export default function ReturnsPage() {
   const { canWrite } = usePageAccess("wms.returns_desk");
-  // Back to this page: the card, page and search as they were left, the
-  // last rows at once - refreshed quietly (user, 2026-11-24).
+  // Back to this page: the card and page as they were left, the last rows
+  // at once - refreshed quietly (user, 2026-11-24). The search box is empty
+  // on every visit (user, 2026-12-22); the page starts at 1 again if the
+  // page was left mid-search.
   const { recall, remember } = useRememberedData("returns");
+  const leftWithSearch = useLeftWithSearch();
   const [bucket, setBucket] = useRememberedState("bucket", "");
-  const [page, setPage] = useRememberedState("page", 1);
+  const [page, setPage] = useRememberedState("page", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 25);
-  const [search, setSearch] = useRememberedState("search", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "");
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
   // Shared across screens for the session (store/dateFilterStore).
   const { dateFrom, dateTo, setDateFrom, setDateTo } = useSessionDateRange();
   const viewKey = [bucket, page, pageSize, appliedSearch, dateFrom, dateTo].join("|");

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import inventoryAdminService from "../../../../services/inventoryAdminService";
-import { useRememberedData, useRememberedState } from "../../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedData, useRememberedState, useSearchState } from "../../../../lib/pageMemory";
 import SearchBox from "../../../../components/shared/SearchBox";
 import Pagination from "../../../../components/shared/Pagination";
 import Modal from "../../../../components/shared/Modal";
@@ -78,16 +78,19 @@ function EyeIcon() {
 }
 
 export default function AdminInventoryPage() {
-  // Back brings the page back as it was left - same page, size, search
-  // and filter, its last rows shown at once while fresh ones load.
+  // Back brings the page back as it was left - same page, size and
+  // filter, its last rows shown at once while fresh ones load. The search
+  // box is empty on every visit (user, 2026-12-22); left mid-search, the
+  // page starts at 1 again and the old (searched) rows aren't shown.
   const { recall, remember } = useRememberedData("inventory");
-  const [rows, setRows] = useState(() => recall()?.rows || []);
-  const [count, setCount] = useState(() => recall()?.count || 0);
-  const [summary, setSummary] = useState(() => recall()?.summary || {});
-  const [page, setPage] = useRememberedState("page", 1);
+  const leftWithSearch = useLeftWithSearch();
+  const [rows, setRows] = useState(() => (leftWithSearch ? null : recall())?.rows || []);
+  const [count, setCount] = useState(() => (leftWithSearch ? null : recall())?.count || 0);
+  const [summary, setSummary] = useState(() => (leftWithSearch ? null : recall())?.summary || {});
+  const [page, setPage] = useRememberedState("page", 1, (p) => (leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 25);
-  const [search, setSearch] = useRememberedState("search", "");
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "");
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
   const [activity, setActivity] = useRememberedState("activity", "");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

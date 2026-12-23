@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import tenantsService from "../../../../services/tenantsService";
 import dispatchHubAdminService from "../../../../services/dispatchHubAdminService";
 import useAuthStore from "../../../../store/authStore";
-import { useRememberedData, useRememberedState } from "../../../../lib/pageMemory";
+import { useRememberedData, useSearchState } from "../../../../lib/pageMemory";
 import GreenTick from "../../../../components/shared/GreenTick";
 import Modal from "../../../../components/shared/Modal";
 import Button from "../../../../components/shared/Button";
@@ -130,13 +130,13 @@ function enabledModules(org) {
 export default function StoresPage() {
   const router = useRouter();
   const enterStore = useAuthStore((s) => s.enterStore);
-  // Back shows the last loaded list (and search) at once while a fresh
-  // list loads.
+  // Back shows the last loaded list at once while a fresh list loads. The
+  // search box is empty on every visit (user, 2026-12-22).
   const { recall, remember } = useRememberedData("stores");
   const [stores, setStores] = useState(() => recall() || []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [search, setSearch] = useRememberedState("search", "");
+  const [search, setSearch] = useSearchState("search");
   const [hubBusyId, setHubBusyId] = useState("");
   const [modelBusyId, setModelBusyId] = useState("");
   const [resyncBusyId, setResyncBusyId] = useState("");

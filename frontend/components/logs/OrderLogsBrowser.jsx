@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatWhen, isFailed, Who } from "./logFormat";
 import TrackingLink from "../shared/TrackingLink";
-import { useRememberedData, useRememberedState } from "../../lib/pageMemory";
+import { useRememberedData, useSearchState } from "../../lib/pageMemory";
 
 // The super admin's Logs page. Opens on the last few order updates (no
 // order list is loaded). Searching an order - store order ID, OMS order ID
@@ -240,10 +240,11 @@ function OrderLog({ order, logs }) {
 }
 
 export default function OrderLogsBrowser({ fetchLogs, fetchOrderLogs }) {
-  // The searched order and its log come back on Back (lib/pageMemory).
-  const [search, setSearch] = useRememberedState("logSearch", "");
+  // Every visit starts with no search (user, 2026-12-22) - and so with
+  // the recent updates, not the last searched order's log.
+  const [search, setSearch] = useSearchState("logSearch");
   // null: nothing searched - the recent updates show.
-  const [result, setResult] = useRememberedState("logResult", null);
+  const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 

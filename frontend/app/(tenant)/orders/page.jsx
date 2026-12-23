@@ -70,7 +70,7 @@ import leopardsService from "../integrations/leopards/_lib/leopardsService";
 import useLeopardsStatusStore from "../integrations/leopards/_lib/leopardsStatusStore";
 import { withLeopardsActions } from "../integrations/leopards/_lib/orderActions";
 import { forOrdersBookingAccounts } from "../../../components/orders/orderBookingAccount";
-import { useRememberedState } from "../../../lib/pageMemory";
+import { useLeftWithSearch, useRememberedState, useSearchState } from "../../../lib/pageMemory";
 
 // Modals/panels only ever render once opened (each returns null while
 // closed) - loading them on demand instead of bundling them into the
@@ -287,13 +287,15 @@ export default function OrdersPage() {
   const user = useEffectiveUser();
 
   const [activeStatus, setActiveStatusState] = useState(() => searchParams.get("status") || "all");
-  // Search, filters, page and page size come back as they were left on
-  // Back (lib/pageMemory) - the tab is already in the URL. A dashboard
-  // card's link opens clean instead: exactly that card's orders.
+  // Filters, page and page size come back as they were left on Back
+  // (lib/pageMemory) - the tab is already in the URL. The search box is
+  // empty on every visit (user, 2026-12-22), and the page number starts at
+  // 1 again when the page was left with a search on. A dashboard card's
+  // link opens clean: exactly that card's orders.
   const [openedFromCard] = useState(() => searchParams.get("from") === "dashboard");
-  const clearIfFromCard = (value) => (openedFromCard ? "" : value);
-  const [search, setSearch] = useRememberedState("search", "", clearIfFromCard);
-  const [appliedSearch, setAppliedSearch] = useRememberedState("appliedSearch", "", clearIfFromCard);
+  const [search, setSearch] = useSearchState("search");
+  const [appliedSearch, setAppliedSearch] = useSearchState("appliedSearch");
+  const leftWithSearch = useLeftWithSearch();
   const [filtersOpen, setFiltersOpen] = useState(false);
   // A dashboard card links here with its date range (and its statuses as
   // the tab) - read once on arrival; after that the date filter is the
@@ -324,7 +326,7 @@ export default function OrdersPage() {
   const fromDashboard = searchParams.get("from") === "dashboard";
   const dashboardGroup = searchParams.get("group") || "";
 
-  const [page, setPage] = useRememberedState("page", 1, (p) => (openedFromCard ? 1 : p));
+  const [page, setPage] = useRememberedState("page", 1, (p) => (openedFromCard || leftWithSearch ? 1 : p));
   const [pageSize, setPageSize] = useRememberedState("pageSize", 10);
   // Back (or the sidebar) to a list already seen: its last rows are on the
   // very first paint - no empty table, no spinner, no jump (user,

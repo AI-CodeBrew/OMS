@@ -1,9 +1,10 @@
 "use client";
 
 // Makes the browser's Back feel like Back: a list page comes back the way it
-// was left - same page number, page size, search and filters (remembered
-// for this browser tab's session), its last loaded rows shown straight away
-// while a fresh copy loads, and the same scroll position.
+// was left - same page number, page size and filters (remembered for this
+// browser tab's session), its last loaded rows shown straight away while a
+// fresh copy loads, and the same scroll position. The search box is the
+// exception: it is empty again on every visit (useSearchState).
 //
 // Everything is kept per signed-in account / operated store (accountKey) and
 // per page path, so the Dispatch Hub's /orders and one store's /orders don't
@@ -62,6 +63,69 @@ export function useRememberedState(name, initial, onArrival) {
     });
   }, []);
   return [value, set];
+}
+
+// ---- Search boxes -------------------------------------------------------
+// User, 2026-12-22: "when we leave a page that field should be emptied
+// auto" - so, unlike the rest, a search is NOT remembered: every visit to a
+// page starts with an empty search box. All that is noted is THAT a search
+// was on when the page was left, because the page number and the rows kept
+// from then were the search's results: useLeftWithSearch() lets the page
+// start those again (page 1, not the old rows).
+
+const SEARCH_MARK = "searchOn:";
+
+function removeStored(key) {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Storage unavailable - nothing was noted there.
+  }
+}
+
+function isSearching(value) {
+  return typeof value === "string" ? value.trim() !== "" : Boolean(value);
+}
+
+/** useState for a page's search (the box's text, or the search applied):
+ * kept while the page stays open, empty again whenever the page is
+ * opened. `name` is unique within the page. */
+export function useSearchState(name, initial = "") {
+  const pathname = usePathname();
+  const key = scopedKey(pathname, SEARCH_MARK + name);
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const [value, setValue] = useState(initial);
+  // This visit starts with no search, so the note goes too - after the
+  // first render, by when useLeftWithSearch has read the last visit's.
+  useEffect(() => {
+    removeStored(key);
+  }, [key]);
+  const set = useCallback((next) => {
+    setValue((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (isSearching(resolved)) writeStored(keyRef.current, true);
+      else removeStored(keyRef.current);
+      return resolved;
+    });
+  }, []);
+  return [value, set];
+}
+
+/** True when this page was last left with a search on (useSearchState),
+ * read once on arrival: its remembered page number and rows were that
+ * search's, so the page starts them again. */
+export function useLeftWithSearch() {
+  const pathname = usePathname();
+  const [left] = useState(() => {
+    const prefix = scopedKey(pathname, SEARCH_MARK);
+    try {
+      return Object.keys(window.sessionStorage).some((key) => key.startsWith(prefix) && readStored(key) === true);
+    } catch {
+      return false;
+    }
+  });
+  return left;
 }
 
 /** Forgets every remembered page (on logout - the next person at this
