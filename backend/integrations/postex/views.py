@@ -687,16 +687,21 @@ def render_load_sheets(order_ids, actor_user_id, problems=None):
     """The load sheets of `order_ids`, per booking account and pickup
     address - the stores booked through one account (FynkTech's) share a
     sheet when they share a pickup address (print_groups.by_shared_account;
-    filed by save_load_sheet). Generating one hands the parcels over.
+    filed by save_load_sheet). Generating one hands the parcels over. An
+    account's sheets come back as one compact sheet, store under store with
+    the totals and signatures once at the end (loadsheet.combine).
     Returns (pdf parts, error response). With `problems` a failing group is
     skipped and noted there (integrations/print_groups.py)."""
     from oms import services as oms_services
+
+    from . import loadsheet
 
     groups, error = _shipments_by_account(order_ids, problems)
     if error:
         return None, error
     pdf_parts = []
     for _organization_ids, connection, shipments in by_shared_account(groups):
+        account_parts = []
         handed_over = [s for s in shipments if s.load_sheet_at]
         if handed_over:
             saved, missing = _saved_load_sheets(handed_over)
@@ -711,7 +716,7 @@ def render_load_sheets(order_ids, actor_user_id, problems=None):
                 if failure:
                     return None, failure
                 continue
-            pdf_parts += saved
+            account_parts += saved
 
         # One sheet per pickup address the parcels were booked from:
         # without pickupAddress PostEx heads the sheet with the
@@ -734,7 +739,7 @@ def render_load_sheets(order_ids, actor_user_id, problems=None):
 
             services.mark_load_sheet_generated(fresh)
             save_load_sheet(_save_print_batch, fresh, content=pdf_bytes, actor_user_id=actor_user_id)
-            pdf_parts.append(pdf_bytes)
+            account_parts.append(pdf_bytes)
 
         # Every one of them is on a load sheet now - handed over, so out
         # of Ready to Print and into Awaiting Dispatched. (Only those that
@@ -743,6 +748,7 @@ def render_load_sheets(order_ids, actor_user_id, problems=None):
             [s.order for s in on_sheet],
             actor_user_id=actor_user_id, note="PostEx load sheet",
         )
+        pdf_parts += loadsheet.combine(account_parts)
     if not pdf_parts:
         return None, nothing_printed(problems)
     return pdf_parts, None

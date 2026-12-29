@@ -740,6 +740,19 @@ def start_full_order_sync(organization_id):
     return job
 
 
+def _fill_first_shopify_tags(order, shopify_order):
+    """The order's Shopify tags, when it landed without any: confirmation
+    apps (WhatsApp) tag an order a minute or more after it is placed, when
+    OMS already has it. Taken once, only while the tags here are blank and
+    the order isn't booked - after that OMS only pushes (user, 2026-12-28).
+    Nothing else on the order is touched."""
+    tags = _truncate(shopify_order.get("tags"), 255)
+    if order.customer_tags or not tags:
+        return
+    if Order.all_objects.filter(pk=order.pk, customer_tags="").update(customer_tags=tags):
+        order.customer_tags = tags
+
+
 @audit_source("Shopify")
 def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
     """Create or update an oms.Order from a Shopify order payload (webhook
@@ -752,7 +765,8 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
     An order is only ever taken from Shopify once - when it first lands.
     After that OMS is the only place it changes: a later webhook or sync
     for it is ignored entirely (items, amounts, customer, payment, tracking,
-    status, cancellation), so nothing done in OMS is ever overwritten.
+    status, cancellation), so nothing done in OMS is ever overwritten. Only
+    tags still blank here are filled, once (_fill_first_shopify_tags).
     Pushes from OMS to Shopify (tags, fulfillments) are unaffected.
     Returns (order, created) - the existing order and False when ignored.
 
@@ -780,6 +794,7 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
             if _shopify_resync_on(organization_id):
                 _follow_shopify_fulfillment(existing, shopify_order)
             return existing, False
+        _fill_first_shopify_tags(existing, shopify_order)
         if not _shopify_resync_on(organization_id):
             return existing, False
     resync = _shopify_resync_on(organization_id)
@@ -955,7 +970,15 @@ def upsert_order_from_shopify(organization_id, shopify_order, shop_label=""):
         shopify_order_id=shopify_order_id,
         defaults=update_fields,
         # A new order is Fulfilled only if it arrives already shipped.
-        create_defaults={**shopify_fields, "status": pipeline_status, "fulfillment_status": fulfillment_for(pipeline_status, shopify_fields["tracking_number"])},
+        # Its Shopify tags are taken here too, once, with the rest of the order
+        # (user, 2026-12-28) - on an update only while blank
+        # (_fill_first_shopify_tags), resync stores too.
+        create_defaults={
+            **shopify_fields,
+            "customer_tags": _truncate(shopify_order.get("tags"), 255),
+            "status": pipeline_status,
+            "fulfillment_status": fulfillment_for(pipeline_status, shopify_fields["tracking_number"]),
+        },
     )
     if resync:
         # The push marker (oms_push_upto) is kept as the database has it
