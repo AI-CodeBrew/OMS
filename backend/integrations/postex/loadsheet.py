@@ -118,6 +118,7 @@ def _money(amount):
 def build_html(shipper, sections, generated_at=None):
     esc = html.escape
     stamp = (generated_at or datetime.now(_PKT)).astimezone(_PKT).strftime("%d/%m/%Y %I:%M %p")
+    # The booking date without its time: with it every row took two lines.
     body, serial = [], 0
     for section in sections:
         rows = []
@@ -125,7 +126,7 @@ def build_html(shipper, sections, generated_at=None):
             serial += 1
             rows.append(
                 f"<tr><td>{serial}</td><td>{esc(row['tracking'])}</td><td>{esc(row['reference'])}</td>"
-                f"<td class='l'>{esc(row['consignee'])}</td><td>{esc(row['booked'])}</td>"
+                f"<td class='l'>{esc(row['consignee'])}</td><td>{esc(row['booked'].split(',')[0])}</td>"
                 f"<td>{esc(row['destination'])}</td><td class='r'>{_money(row['amount'])}</td></tr>"
             )
         count = len(section["rows"])
@@ -139,27 +140,27 @@ def build_html(shipper, sections, generated_at=None):
 <html><head><meta charset="utf-8"><title>PostEx Load Sheet</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ font-family: "Segoe UI", Arial, sans-serif; color: #111; margin: 0; font-size: 11px; }}
-  h1 {{ text-align: center; font-size: 19px; font-weight: 600; margin: 0 0 6px; }}
-  .info {{ display: flex; justify-content: space-between; margin: 0 0 8px; font-size: 12px; }}
+  body {{ font-family: "Segoe UI", Arial, sans-serif; color: #111; margin: 0; font-size: 13px; }}
+  h1 {{ text-align: center; font-size: 22px; font-weight: 600; margin: 0 0 6px; }}
+  .info {{ display: flex; justify-content: space-between; margin: 0 0 8px; font-size: 14px; }}
   table {{ width: 100%; border-collapse: collapse; }}
   th, td {{ border: 1px solid #000; padding: 3px 5px; text-align: center; }}
   thead {{ display: table-header-group; }}
   tr {{ page-break-inside: avoid; }}
   .l {{ text-align: left; }} .r {{ text-align: right; }}
-  .store td {{ text-align: left; background: #eee; font-size: 12px; }}
+  .store td {{ text-align: left; background: #eee; font-size: 14px; }}
   .store {{ page-break-after: avoid; }}
-  .store span {{ float: right; font-size: 10px; }}
+  .store span {{ float: right; font-size: 12px; }}
   .end {{ page-break-inside: avoid; margin-top: 12px; }}
-  .end td {{ text-align: left; padding: 7px 8px; font-size: 12px; width: 50%; }}
+  .end td {{ text-align: left; padding: 7px 8px; font-size: 14px; width: 50%; }}
   .end .sign td {{ height: 46px; vertical-align: top; }}
 </style></head>
 <body>
   <h1>PostEx LOAD SHEET</h1>
   <div class="info"><div><b>Shipper:</b> {esc(shipper)}</div><div><b>Printed:</b> {stamp}</div></div>
   <table>
-    <thead><tr><th>Sr. #</th><th>Tracking No</th><th>Order Ref.</th><th>Consignee</th>
-      <th>Booking Date</th><th>Destination</th><th>Amount</th></tr></thead>
+    <thead><tr><th>Sr.</th><th>Tracking No</th><th>Order Ref.</th><th>Consignee</th>
+      <th>Booked</th><th>Destination</th><th>Amount</th></tr></thead>
     <tbody>{"".join(body)}</tbody>
   </table>
   <table class="end">
