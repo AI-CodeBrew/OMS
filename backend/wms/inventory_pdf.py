@@ -1,6 +1,7 @@
 """The Inventory table as a printable PDF - the Inventory page's Download
 PDF (user, 2026-12-12). The same rows and columns as Export (the CSV,
-inventory_io.EXPORT_HEADER), with the page's tab / card / search, on A4
+inventory_io.EXPORT_HEADER) except Warehouse and Reorder Level, left out
+here to keep it concise (user, 2026-12-30), with the page's tab / card / search, on A4
 landscape: every column fits the page's width (product names wrap), every
 row is there (as many pages as it takes, the header row repeated on each),
 and a Total row at the end. Rendered with the same Playwright HTML -> PDF
@@ -12,23 +13,21 @@ from zoneinfo import ZoneInfo
 
 PKT = ZoneInfo("Asia/Karachi")
 
-# (header, row key, width %) - Export's columns, in its order.
+# (header, row key, width %) - in Export's order.
 COLUMNS = [
-    ("SKU", "sku", 10),
-    ("Product Name", "product_name", 23),
-    ("Warehouse", "warehouse_name", 9.6),
-    ("Available", "available", 6.2),
-    ("Reorder Level", "reorder_level", 5.6),
-    ("Order Placed", "order_placed", 5.6),
-    ("Total Inbound", "total_inbound", 5.6),
-    ("Reserved for Dispatch", "reserved", 6.4),
-    ("Delivered", "delivered", 5.6),
-    ("Dispatched", "dispatched", 5.6),
-    ("Failed Delivery", "failed_delivery", 5.6),
-    ("Return in Transit", "return_in_transit", 5.6),
-    ("Damaged / Lost", "damaged_lost", 5.6),
+    ("SKU", "sku", 11),
+    ("Product Name", "product_name", 30),
+    ("Available", "available", 7.0),
+    ("Order Placed", "order_placed", 6.4),
+    ("Total Inbound", "total_inbound", 6.4),
+    ("Reserved for Dispatch", "reserved", 7.2),
+    ("Delivered", "delivered", 6.4),
+    ("Dispatched", "dispatched", 6.4),
+    ("Failed Delivery", "failed_delivery", 6.4),
+    ("Return in Transit", "return_in_transit", 6.4),
+    ("Damaged / Lost", "damaged_lost", 6.4),
 ]  # widths add up to 100
-TEXT_KEYS = {"sku", "product_name", "warehouse_name"}
+TEXT_KEYS = {"sku", "product_name"}
 CARD_LABELS = {"": "All", "active": "Active SKUs", "inactive": "Inactive SKUs", "out_of_stock": "Out of Stock"}
 TAB_LABELS = {"with": "Inventory", "missing": "No SKUs"}
 
@@ -57,7 +56,7 @@ def inventory_html(rows, summary, store_name, *, search="", activity="", sku_fil
         f"<td class='n'>{totals[key]:,}</td>" for _h, key, _w in COLUMNS if key not in TEXT_KEYS
     )
     foot = (
-        f"<tr class='total'><td colspan='3' class='t'>Total ({len(rows):,} "
+        f"<tr class='total'><td colspan='{len(TEXT_KEYS)}' class='t'>Total ({len(rows):,} "
         f"{'product' if len(rows) == 1 else 'products'})</td>{total_cells}</tr>"
         if rows else ""
     )
