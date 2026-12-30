@@ -1,4 +1,4 @@
-"""The first page of the Inventory PDF: which products do well and which
+"""The last part of the Inventory PDF: which products do well and which
 don't, from the last DAYS days' orders - ordered, delivered, returned,
 cancelled - so ads can follow (user, 2026-12-30). No ad spend, no costs.
 
@@ -136,7 +136,7 @@ def product_performance(organization_id, *, search=""):
 
 
 def performance_html(rows):
-    """The summary page, or "" when there are no orders to sum up. Uses the
+    """The summary, or "" when there are no orders to sum up. Uses the
     report's own styles (inventory_pdf)."""
     if not rows:
         return ""
@@ -165,5 +165,5 @@ def performance_html(rows):
         "Delivered % = delivered out of delivered + returned (parcels on the way back count as returned)</small></h2>"
         f"<table><colgroup>{cols}</colgroup><thead><tr>"
         + "".join(f"<th class='{'t' if i in (0, 1, 9) else 'n'}'>{h}</th>" for i, h in enumerate(heads))
-        + f"</tr></thead><tbody>{''.join(body)}</tbody></table></div><h2>Inventory</h2>"
+        + f"</tr></thead><tbody>{''.join(body)}</tbody></table></div>"
     )

@@ -36,7 +36,7 @@ def _num(value):
 
 def inventory_html(rows, summary, store_name, *, search="", activity="", sku_filter="", performance=""):
     """`rows`, `summary`: services.inventory_overview's. `performance`: the
-    product summary put on the first page (product_performance)."""
+    product summary put after the table (product_performance)."""
     body = []
     totals = {key: 0 for _h, key, _w in COLUMNS if key not in TEXT_KEYS}
     for r in rows:
@@ -108,7 +108,7 @@ def inventory_html(rows, summary, store_name, *, search="", activity="", sku_fil
   .total td {{ background: #e0e7ff !important; font-weight: 800; border-top: 2px solid #1e1b4b; }}
   h2 {{ font-size: 14px; color: #1e1b4b; margin: 0 0 6px; }}
   h2 small {{ font-size: 10px; font-weight: 400; color: #64748b; margin-left: 6px; }}
-  .perf {{ page-break-after: always; break-after: page; }}
+  .perf {{ margin-top: 16px; page-break-inside: avoid; break-inside: avoid; }}
   .perf td {{ padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .g td {{ background: #f8fafc; font-weight: 800; }}
   .g {{ page-break-after: avoid; break-after: avoid; }}
@@ -120,10 +120,10 @@ def inventory_html(rows, summary, store_name, *, search="", activity="", sku_fil
     <div class="doc"><div class="title">Inventory Report</div>{' &middot; '.join(filters)}<br>Generated {stamp}</div>
   </div>
   <div class="grid">{boxes}</div>
-  {performance}
   <table>
     <colgroup>{cols}</colgroup>
     <thead><tr>{heads}</tr></thead>
     <tbody>{''.join(body) or empty}{foot}</tbody>
   </table>
+  {performance}
 </body></html>"""

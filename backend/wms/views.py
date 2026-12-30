@@ -577,7 +577,7 @@ class StockItemViewSet(viewsets.ModelViewSet):
     def export_inventory_pdf(self, request):
         """The Inventory page's Download PDF: Export's rows and columns, with
         the page's search / card / tab, on A4 landscape (wms/inventory_pdf.py),
-        after a page on which products do well (wms/product_performance.py)."""
+        with which products do well at the end (wms/product_performance.py)."""
         from django.http import HttpResponse
 
         from core.models import Organization
