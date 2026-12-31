@@ -7,7 +7,7 @@ import "../../landing.css";
 // added, add it here too and move UPDATED forward.
 
 const UPDATED = "31 December 2026";
-const EMAIL = "team@fynktech.com";
+const EMAIL = "fynktech@gmail.com";
 
 export const metadata = {
   title: "Privacy Policy | FynkTech OMS",
