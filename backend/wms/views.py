@@ -576,15 +576,13 @@ class StockItemViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], url_path="export-pdf")
     def export_inventory_pdf(self, request):
         """The Inventory page's Download PDF: Export's rows and columns, with
-        the page's search / card / tab, on A4 landscape (wms/inventory_pdf.py),
-        with which products do well at the end (wms/product_performance.py)."""
+        the page's search / card / tab, on A4 landscape (wms/inventory_pdf.py)."""
         from django.http import HttpResponse
 
         from core.models import Organization
         from integrations.barqraftar.loadsheet import render_pdf
 
         from .inventory_pdf import inventory_html
-        from .product_performance import performance_html, product_performance
 
         params = request.query_params
         search, activity, sku_filter = params.get("search") or "", params.get("activity") or "", params.get("sku") or ""
@@ -592,20 +590,44 @@ class StockItemViewSet(viewsets.ModelViewSet):
             request.organization_id, search=search, activity=activity, sku_filter=sku_filter
         )
         store_name = Organization.objects.filter(id=request.organization_id).values_list("name", flat=True).first()
-        try:
-            performance = performance_html(product_performance(request.organization_id, search=search))
-        except Exception:  # noqa: BLE001 - the stock table is still worth having without it
-            logger.exception("inventory pdf: product performance failed")
-            performance = ""
-        html_doc = inventory_html(
-            rows, summary, store_name, search=search, activity=activity, sku_filter=sku_filter, performance=performance
-        )
+        html_doc = inventory_html(rows, summary, store_name, search=search, activity=activity, sku_filter=sku_filter)
         try:
             pdf_bytes = render_pdf(html_doc, context="inventory report", landscape=True, page_numbers=True)
         except Exception as exc:  # noqa: BLE001 - the worker's own message is the useful part
             return Response({"detail": str(exc).replace("BarqRaftar ", "")}, status=status.HTTP_502_BAD_GATEWAY)
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         response["Content-Disposition"] = 'attachment; filename="inventory_report.pdf"'
+        return response
+
+    @action(detail=False, methods=["get"], url_path="marketing-report-pdf")
+    def marketing_report_pdf(self, request):
+        """The Inventory page's Marketing Report: what to restock, push,
+        discount or stop advertising, and how each product delivers
+        (wms/marketing_report.py) - the page's tab and search, every card."""
+        from django.http import HttpResponse
+
+        from core.models import Organization
+        from integrations.barqraftar.loadsheet import render_pdf
+
+        from .marketing_report import marketing_html
+        from .product_performance import product_performance
+
+        search, sku_filter = request.query_params.get("search") or "", request.query_params.get("sku") or ""
+        rows, _summary = services.inventory_overview(request.organization_id, search=search, sku_filter=sku_filter)
+        try:
+            products = product_performance(request.organization_id, search=search)
+        except Exception:  # noqa: BLE001 - the stock part is still worth having without it
+            logger.exception("marketing report: product performance failed")
+            products = []
+        store_name = Organization.objects.filter(id=request.organization_id).values_list("name", flat=True).first()
+        try:
+            pdf_bytes = render_pdf(
+                marketing_html(rows, products, store_name, search=search), context="marketing report", page_numbers=True
+            )
+        except Exception as exc:  # noqa: BLE001 - the worker's own message is the useful part
+            return Response({"detail": str(exc).replace("BarqRaftar ", "")}, status=status.HTTP_502_BAD_GATEWAY)
+        response = HttpResponse(pdf_bytes, content_type="application/pdf")
+        response["Content-Disposition"] = 'attachment; filename="marketing_report.pdf"'
         return response
 
     @action(detail=False, methods=["post"], url_path="import", parser_classes=[MultiPartParser, FormParser])

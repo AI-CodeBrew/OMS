@@ -150,6 +150,7 @@ export const API_ENDPOINTS = {
     stopWithoutStock: "/api/wms/stock/stop-without-stock/",
     stockExport: "/api/wms/stock/export/",
     stockExportPdf: "/api/wms/stock/export-pdf/",
+    marketingReportPdf: "/api/wms/stock/marketing-report-pdf/",
     stockImport: "/api/wms/stock/import/",
     stockReport: (id) => `/api/wms/stock/${id}/report/`,
     stockImportSkus: "/api/wms/stock/import-skus/",

@@ -167,6 +167,7 @@ export default function WmsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [makingMarketing, setMakingMarketing] = useState(false);
 
   // The table as a CSV - with the search and card picked here.
   async function onExport() {
@@ -199,6 +200,19 @@ export default function WmsPage() {
       setError(err.message || "Could not make the PDF");
     } finally {
       setExportingPdf(false);
+    }
+  }
+
+  // What to restock, push or stop advertising, as its own PDF (user, 2026-12-31).
+  async function onMarketingReport() {
+    setMakingMarketing(true);
+    setError("");
+    try {
+      await wmsService.downloadMarketingReport({ search: appliedSearch || undefined, sku: skuTab });
+    } catch (err) {
+      setError(err.message || "Could not make the Marketing Report");
+    } finally {
+      setMakingMarketing(false);
     }
   }
 
@@ -432,6 +446,14 @@ export default function WmsPage() {
               title="This tab's products (with the search and card picked) as a PDF report - every column and row"
             >
               Download PDF
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={onMarketingReport}
+              loading={makingMarketing}
+              title="Which products to restock, push, discount or stop advertising, as a PDF (this tab, with your search)"
+            >
+              Marketing Report
             </Button>
             {canWrite ? (
               <>

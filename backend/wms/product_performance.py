@@ -1,4 +1,4 @@
-"""The last part of the Inventory PDF: which products do well and which
+"""For the Marketing Report PDF (wms/marketing_report.py): which products do well and which
 don't, from the last DAYS days' orders - ordered, delivered, returned,
 cancelled - so ads can follow (user, 2026-12-30). No ad spend, no costs.
 
@@ -9,7 +9,6 @@ as returned already."""
 
 from collections import Counter
 from datetime import timedelta
-from html import escape
 
 from django.utils import timezone
 
@@ -133,37 +132,3 @@ def product_performance(organization_id, *, search=""):
         key = _match_key(sku, name)
         stock[key] = (name, quantity + stock.get(key, ("", 0))[1])
     return summarise(recent, stock, first_seen, now)
-
-
-def performance_html(rows):
-    """The summary, or "" when there are no orders to sum up. Uses the
-    report's own styles (inventory_pdf)."""
-    if not rows:
-        return ""
-    body = []
-    for group, heading, colour, limit in GROUPS:
-        found = [r for r in rows if r["group"] == group]
-        found.sort(key=lambda r: (-r["rate"], -r["orders"]) if group == "good" else (-r["orders"], r["name"]))
-        if not found:
-            continue
-        more = f" (top {limit} of {len(found)})" if len(found) > limit else ""
-        body.append(f"<tr class='g'><td colspan='10' style='color:{colour}'>{escape(heading)}{more}</td></tr>")
-        for r in found[:limit]:
-            rate = "-" if r["rate"] is None else f"{r['rate']}%"
-            stock = "-" if r["stock"] is None else f"{r['stock']:,}"
-            numbers = "".join(f"<td class='n'>{r[k]:,}</td>" for k in ("orders", "delivered", "returned", "cancelled", "open"))
-            body.append(
-                f"<tr><td class='t'>{escape(r['sku'] or '-')}</td><td class='t'>{escape(r['name'] or '-')}</td>{numbers}"
-                f"<td class='n strong' style='color:{colour}'>{rate}</td><td class='n'>{stock}</td>"
-                f"<td class='t'>{escape(r['action'])}</td></tr>"
-            )
-    widths = (11, 29, 6, 7, 7, 7, 5, 7, 6, 15)
-    heads = ("SKU", "Product Name", "Orders", "Delivered", "Returned", "Cancelled", "Open", "Delivered %", "Stock", "Next Step")
-    cols = "".join(f"<col style='width:{w}%'>" for w in widths)
-    return (
-        f"<div class='perf'><h2>Product Performance <small>last {DAYS} days, every tab and card. "
-        "Delivered % = delivered out of delivered + returned (parcels on the way back count as returned)</small></h2>"
-        f"<table><colgroup>{cols}</colgroup><thead><tr>"
-        + "".join(f"<th class='{'t' if i in (0, 1, 9) else 'n'}'>{h}</th>" for i, h in enumerate(heads))
-        + f"</tr></thead><tbody>{''.join(body)}</tbody></table></div>"
-    )

@@ -226,11 +226,20 @@ class WmsService {
   // The same table as a PDF report (A4 landscape, every column and row) -
   // the same params as exportInventory.
   async exportInventoryPdf(params = {}) {
+    return this._downloadPdf(API_ENDPOINTS.wms.stockExportPdf, params, "inventory_report");
+  }
+
+  // The Marketing Report PDF: what to restock, push, discount or stop
+  // advertising - params: search, sku (the page's search box and tab).
+  async downloadMarketingReport(params = {}) {
+    return this._downloadPdf(API_ENDPOINTS.wms.marketingReportPdf, params, "marketing_report");
+  }
+
+  async _downloadPdf(endpoint, params, name) {
     const day = new Date().toISOString().slice(0, 10);
-    const response = await fetch(
-      `${apiConfig.baseUrl}${API_ENDPOINTS.wms.stockExportPdf}${buildQuery(params)}`,
-      { headers: authService.getAuthHeaders() }
-    );
+    const response = await fetch(`${apiConfig.baseUrl}${endpoint}${buildQuery(params)}`, {
+      headers: authService.getAuthHeaders(),
+    });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.detail || "Could not make the PDF");
@@ -239,7 +248,7 @@ class WmsService {
     const href = window.URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = href;
-    link.download = `inventory_report_${day}.pdf`;
+    link.download = `${name}_${day}.pdf`;
     document.body.appendChild(link);
     link.click();
     link.remove();
