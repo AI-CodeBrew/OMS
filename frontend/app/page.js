@@ -366,6 +366,7 @@ export default function LandingPage() {
           </div>
           <div className="landing__footer-links">
             <Link href="/login">Sign in</Link>
+            <Link href="/privacy">Privacy Policy</Link>
             <a href={DEMO_WHATSAPP} target="_blank" rel="noopener noreferrer">
               Book a demo
             </a>
